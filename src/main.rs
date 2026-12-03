@@ -1219,7 +1219,7 @@ fn apply_settings(s: &Settings) -> io::Result<String> {
         let path = s.wallpaper.trim();
         let target = format!(", {path}, cover");
         let paper = format!(
-            "wallpaper {{\n    monitor =\n    path = {}\n    fit_mode = cover\n}}\n",
+            "splash = false\nwallpaper {{\n    monitor =\n    path = {}\n    fit_mode = cover\n}}\n",
             escape_conf(path)
         );
         let paper_path = config_dir.join("hyprpaper.conf");

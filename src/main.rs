@@ -390,7 +390,7 @@ impl App {
                 row(
                     "Tiling layout",
                     s.layout.clone(),
-                    "Cycle dwindle, master, and scrolling",
+                    "Cycle Dwindle, Master, Scrolling, and Monocle. Monocle stacks tiled windows across the full workspace area; use layoutmsg cyclenext/cycleprev to switch the visible window.",
                     Field::Layout,
                 ),
                 row(
@@ -737,7 +737,11 @@ impl App {
         }
         let s = &mut self.settings;
         match row.field {
-            Field::Layout => cycle(&mut s.layout, &["dwindle", "master", "scrolling"], delta),
+            Field::Layout => cycle(
+                &mut s.layout,
+                &["dwindle", "master", "scrolling", "monocle"],
+                delta,
+            ),
             Field::InnerGaps => {
                 s.inner_gaps = (s.inner_gaps as i16 + delta as i16).clamp(0, 64) as u8
             }
@@ -2200,6 +2204,7 @@ fn generate_lua(s: &Settings, missing_binds: [bool; 3]) -> String {
     let layout = match s.layout.as_str() {
         "master" => "master",
         "scrolling" => "scrolling",
+        "monocle" => "monocle",
         _ => "dwindle",
     };
     let mut lua = format!(

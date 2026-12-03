@@ -1,9 +1,11 @@
 use std::{
     env, fs,
-    io::{self, Stdout},
+    io::{self, Read, Stdout, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use crossterm::{
@@ -245,6 +247,8 @@ struct NetworkProfileInfo {
 #[derive(Clone, Default)]
 struct BluetoothSnapshot {
     powered: bool,
+    available: bool,
+    error: String,
     devices: Vec<BluetoothDeviceInfo>,
 }
 #[derive(Clone)]
@@ -254,6 +258,23 @@ struct BluetoothDeviceInfo {
     paired: bool,
     connected: bool,
     trusted: bool,
+}
+
+struct BluetoothPairing {
+    child: Child,
+    input: ChildStdin,
+    output: Receiver<String>,
+    log: String,
+    input_text: String,
+    prompt: PairingPrompt,
+    finish_sent: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairingPrompt {
+    None,
+    Confirm,
+    Text,
 }
 
 #[derive(Clone)]
@@ -277,6 +298,8 @@ struct App {
     network: NetworkSnapshot,
     bluetooth: BluetoothSnapshot,
     prompt_action: Option<PromptAction>,
+    pairing: Option<BluetoothPairing>,
+    bluetooth_scan: Option<Receiver<Result<std::process::Output, String>>>,
 }
 
 impl App {
@@ -307,6 +330,8 @@ impl App {
             network: read_network(),
             bluetooth: read_bluetooth(),
             prompt_action: None,
+            pairing: None,
+            bluetooth_scan: None,
         }
     }
 
@@ -619,8 +644,12 @@ impl App {
                 let mut rows = vec![
                     row(
                         "Bluetooth adapter",
-                        on_off(self.bluetooth.powered),
-                        "Enter or ←/→ toggles adapter power",
+                        if self.bluetooth.available {
+                            on_off(self.bluetooth.powered)
+                        } else {
+                            format!("Unavailable · {}", self.bluetooth.error)
+                        },
+                        "Enter or ←/→ toggles adapter power; errors are shown in the footer",
                         Field::BluetoothPower,
                     ),
                     row(
@@ -1221,15 +1250,20 @@ impl App {
     }
 
     fn bluetooth_scan(&mut self) {
-        self.status = "Scanning Bluetooth devices for 10 seconds…".into();
-        let _ = Command::new("bluetoothctl")
-            .args(["--timeout", "10", "scan", "on"])
-            .output();
-        self.bluetooth = read_bluetooth();
-        self.status = format!(
-            "Bluetooth scan complete · {} device(s) found",
-            self.bluetooth.devices.len()
-        );
+        if self.bluetooth_scan.is_some() {
+            self.status = "Bluetooth scan is already running".into();
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let result = Command::new("bluetoothctl")
+                .args(["--timeout", "10", "scan", "on"])
+                .output()
+                .map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        });
+        self.bluetooth_scan = Some(receiver);
+        self.status = "Scanning for Bluetooth devices…".into();
     }
 
     fn bluetooth_device_action(&mut self, index: usize) {
@@ -1241,40 +1275,175 @@ impl App {
         } else if device.paired {
             self.bt_command(&["connect", &device.mac]);
         } else {
-            self.bluetooth_pair(&device.mac, "");
+            self.start_bluetooth_pairing(&device.mac);
         }
     }
 
-    fn bluetooth_pair(&mut self, mac: &str, _pin: &str) {
-        match Command::new("bluetoothctl")
-            .args(["--agent", "KeyboardDisplay", "pair", mac])
-            .output()
-        {
-            Ok(out) if out.status.success() => {
-                self.status = String::from_utf8_lossy(&out.stdout)
-                    .trim()
-                    .replace('\n', " · ")
+    fn start_bluetooth_pairing(&mut self, mac: &str) {
+        let spawn = Command::new("bluetoothctl")
+            .args(["--agent", "KeyboardDisplay"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match spawn {
+            Ok(child) => child,
+            Err(error) => {
+                self.status = format!("Could not start bluetoothctl: {error}");
+                return;
             }
-            Ok(out) => {
-                self.status = format!(
-                    "Bluetooth pairing: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )
-            }
-            Err(_) => self.status = "bluetoothctl is unavailable; install bluez-utils".into(),
+        };
+        let Some(mut input) = child.stdin.take() else {
+            self.status = "bluetoothctl did not open its command input".into();
+            let _ = child.kill();
+            return;
+        };
+        let (sender, output) = mpsc::channel();
+        if let Some(stdout) = child.stdout.take() {
+            let tx = sender.clone();
+            thread::spawn(move || forward_output(stdout, tx));
         }
-        self.bluetooth = read_bluetooth();
+        if let Some(stderr) = child.stderr.take() {
+            thread::spawn(move || forward_output(stderr, sender));
+        }
+        if let Err(error) = writeln!(input, "default-agent\npair {mac}") {
+            self.status = format!("Could not send Bluetooth pairing command: {error}");
+            let _ = child.kill();
+            return;
+        }
+        self.status = format!("Pairing with {mac} · follow any confirmation prompt");
+        self.pairing = Some(BluetoothPairing {
+            child,
+            input,
+            output,
+            log: String::new(),
+            input_text: String::new(),
+            prompt: PairingPrompt::None,
+            finish_sent: false,
+        });
+    }
+
+    fn poll_bluetooth_pairing(&mut self) {
+        let scan_result = self
+            .bluetooth_scan
+            .as_ref()
+            .and_then(|receiver| receiver.try_recv().ok());
+        if let Some(result) = scan_result {
+            self.bluetooth_scan = None;
+            self.bluetooth = read_bluetooth();
+            self.status = match result {
+                Ok(out) if out.status.success() => format!(
+                    "Bluetooth scan complete · {} device(s) found",
+                    self.bluetooth.devices.len()
+                ),
+                Ok(out) => format!(
+                    "Bluetooth scan failed: {}",
+                    command_message(&out.stdout, &out.stderr, out.status.code())
+                ),
+                Err(error) => format!("Could not start Bluetooth scan: {error}"),
+            };
+        }
+        let Some(pairing) = self.pairing.as_mut() else {
+            return;
+        };
+        while let Ok(chunk) = pairing.output.try_recv() {
+            pairing.log.push_str(&chunk);
+            if pairing.log.len() > 6000 {
+                pairing.log.drain(..pairing.log.len() - 6000);
+            }
+            let lower = chunk.to_lowercase();
+            if lower.contains("(yes/no)") || lower.contains("confirm passkey") {
+                pairing.prompt = PairingPrompt::Confirm;
+            } else if lower.contains("enter passkey")
+                || lower.contains("passkey:")
+                || lower.contains("pin code")
+            {
+                pairing.prompt = PairingPrompt::Text;
+            }
+            if !pairing.finish_sent
+                && (lower.contains("pairing successful")
+                    || lower.contains("failed to pair")
+                    || lower.contains("already paired"))
+            {
+                let _ = writeln!(pairing.input, "quit");
+                pairing.finish_sent = true;
+            }
+        }
+        match pairing.child.try_wait() {
+            Ok(Some(status)) => {
+                let pairing = self.pairing.take().expect("pairing is present");
+                let result = pairing
+                    .log
+                    .lines()
+                    .rev()
+                    .find(|line| !line.trim().is_empty());
+                self.status = if status.success() {
+                    result
+                        .unwrap_or("Bluetooth pairing finished")
+                        .trim()
+                        .to_string()
+                } else {
+                    format!(
+                        "Bluetooth pairing failed: {}",
+                        result
+                            .unwrap_or("bluetoothctl exited without a response")
+                            .trim()
+                    )
+                };
+                self.bluetooth = read_bluetooth();
+            }
+            Ok(None) => {}
+            Err(error) => self.status = format!("Could not check Bluetooth pairing: {error}"),
+        }
+    }
+
+    fn handle_bluetooth_pairing_key(&mut self, key: KeyEvent) {
+        let Some(pairing) = self.pairing.as_mut() else {
+            return;
+        };
+        if key.code == KeyCode::Esc {
+            let _ = pairing.child.kill();
+            self.pairing = None;
+            self.status = "Bluetooth pairing cancelled".into();
+            self.bluetooth = read_bluetooth();
+            return;
+        }
+        match (pairing.prompt, key.code) {
+            (PairingPrompt::Confirm, KeyCode::Char('y' | 'Y')) => {
+                let _ = writeln!(pairing.input, "yes");
+                pairing.prompt = PairingPrompt::None;
+            }
+            (PairingPrompt::Confirm, KeyCode::Char('n' | 'N')) => {
+                let _ = writeln!(pairing.input, "no");
+                pairing.prompt = PairingPrompt::None;
+            }
+            (PairingPrompt::Text, KeyCode::Enter) => {
+                let response = std::mem::take(&mut pairing.input_text);
+                let _ = writeln!(pairing.input, "{response}");
+                pairing.prompt = PairingPrompt::None;
+            }
+            (PairingPrompt::Text, KeyCode::Backspace) => {
+                pairing.input_text.pop();
+            }
+            (PairingPrompt::Text, KeyCode::Char(c))
+                if !key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                pairing.input_text.push(c);
+            }
+            _ => {}
+        }
     }
 
     fn bt_command(&mut self, args: &[&str]) {
         match Command::new("bluetoothctl").args(args).output() {
             Ok(out) if out.status.success() => {
-                self.status = String::from_utf8_lossy(&out.stdout)
-                    .trim()
-                    .replace('\n', " · ")
+                self.status = command_message(&out.stdout, &out.stderr, out.status.code())
             }
             Ok(out) => {
-                self.status = format!("Bluetooth: {}", String::from_utf8_lossy(&out.stderr).trim())
+                self.status = format!(
+                    "Bluetooth: {}",
+                    command_message(&out.stdout, &out.stderr, out.status.code())
+                )
             }
             Err(_) => self.status = "bluetoothctl is unavailable; install bluez-utils".into(),
         }
@@ -1343,8 +1512,16 @@ fn restore_terminal(terminal: &mut Tui) -> io::Result<()> {
 
 fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
     loop {
+        app.poll_bluetooth_pairing();
         terminal.draw(|frame| draw(frame, app))?;
+        if !event::poll(Duration::from_millis(100))? {
+            continue;
+        }
         if let Event::Key(key) = event::read()? {
+            if app.pairing.is_some() {
+                app.handle_bluetooth_pairing_key(key);
+                continue;
+            }
             if app.in_picker {
                 handle_picker(key, app);
                 continue;
@@ -1590,6 +1767,54 @@ fn draw(frame: &mut Frame, app: &App) {
     if app.editing.is_some() {
         draw_edit(frame, app);
     }
+    if app.pairing.is_some() {
+        draw_bluetooth_pairing(frame, app);
+    }
+}
+
+fn draw_bluetooth_pairing(frame: &mut Frame, app: &App) {
+    let area = centered(frame.area(), 82, 18);
+    frame.render_widget(Clear, area);
+    let Some(pairing) = app.pairing.as_ref() else {
+        return;
+    };
+    let instructions = match pairing.prompt {
+        PairingPrompt::Confirm => {
+            "Confirm the code/device on both ends · y approve · n reject · Esc cancel"
+        }
+        PairingPrompt::Text => {
+            "Enter the PIN or passkey requested by the device · Enter submit · Esc cancel"
+        }
+        PairingPrompt::None => "Waiting for the Bluetooth device · Esc cancel",
+    };
+    let content = format!(
+        "{}\n\n{}\n\n{}▏",
+        instructions,
+        pairing
+            .log
+            .lines()
+            .rev()
+            .take(7)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n"),
+        pairing.input_text
+    );
+    frame.render_widget(
+        Paragraph::new(content)
+            .block(
+                Block::default()
+                    .title(" BLUETOOTH PAIRING ")
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(MOCHA.mauve))
+                    .style(Style::default().bg(MOCHA.mantle)),
+            )
+            .style(Style::default().fg(MOCHA.text))
+            .wrap(Wrap { trim: true }),
+        area,
+    );
 }
 
 fn draw_category(frame: &mut Frame, area: Rect, app: &App) {
@@ -2527,8 +2752,31 @@ fn read_network() -> NetworkSnapshot {
 
 fn read_bluetooth() -> BluetoothSnapshot {
     let mut snap = BluetoothSnapshot::default();
-    let info = command_lines("bluetoothctl", &["show"]);
-    snap.powered = info.iter().any(|line| line.trim() == "Powered: yes");
+    let controller = Command::new("bluetoothctl").arg("show").output();
+    let info = match controller {
+        Ok(out) => {
+            let lines = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            snap.available = out.status.success()
+                && lines
+                    .iter()
+                    .any(|line| line.trim_start().starts_with("Controller "));
+            if !snap.available {
+                snap.error = command_message(&out.stdout, &out.stderr, out.status.code());
+                if snap.error.is_empty() {
+                    snap.error = "no controller".into();
+                }
+            }
+            lines
+        }
+        Err(error) => {
+            snap.error = format!("bluetoothctl unavailable: {error}");
+            Vec::new()
+        }
+    };
+    snap.powered = snap.available && info.iter().any(|line| line.trim() == "Powered: yes");
     let paired = command_lines("bluetoothctl", &["paired-devices"]);
     let connected = command_lines("bluetoothctl", &["devices", "Connected"]);
     let listed = command_lines("bluetoothctl", &["devices"]);
@@ -2557,6 +2805,23 @@ fn read_bluetooth() -> BluetoothSnapshot {
     snap
 }
 
+fn forward_output<R: Read + Send + 'static>(mut stream: R, sender: mpsc::Sender<String>) {
+    let mut buffer = [0_u8; 512];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if sender
+                    .send(String::from_utf8_lossy(&buffer[..n]).into_owned())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 fn command_lines(command: &str, args: &[&str]) -> Vec<String> {
     let Ok(out) = Command::new(command).args(args).output() else {
         return Vec::new();
@@ -2568,6 +2833,23 @@ fn command_lines(command: &str, args: &[&str]) -> Vec<String> {
         .lines()
         .map(str::to_string)
         .collect()
+}
+
+fn command_message(stdout: &[u8], stderr: &[u8], code: Option<i32>) -> String {
+    let message = if !stderr.is_empty() {
+        String::from_utf8_lossy(stderr)
+    } else {
+        String::from_utf8_lossy(stdout)
+    };
+    let message = message.trim().replace('\n', " · ");
+    if message.is_empty() {
+        format!(
+            "no response (exit status {})",
+            code.map_or("unknown".into(), |n| n.to_string())
+        )
+    } else {
+        message
+    }
 }
 
 fn read_command(command: &str, args: &[&str], fallback: &str) -> String {

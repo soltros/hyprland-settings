@@ -1429,7 +1429,7 @@ fn apply_settings(s: &Settings) -> io::Result<String> {
 }
 
 fn generate_hypridle(s: &Settings) -> String {
-    let mut config = String::from("general {\n    lock_cmd = pidof hyprlock || hyprlock\n    before_sleep_cmd = loginctl lock-session\n    after_sleep_cmd = hyprctl dispatch dpms on\n}\n\n");
+    let mut config = String::from("general {\n    lock_cmd = pidof hyprlock || hyprlock\n    inhibit_sleep = 3\n    before_sleep_cmd = loginctl lock-session\n    after_sleep_cmd = hyprctl dispatch dpms on\n}\n\n");
     if s.lock_timeout > 0 {
         config.push_str(&format!(
             "listener {{\n    timeout = {}\n    on-timeout = loginctl lock-session\n}}\n\n",

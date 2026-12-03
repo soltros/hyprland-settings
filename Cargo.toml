@@ -1,6 +1,6 @@
 [package]
 name = "hyprland-settings"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["Derrik Diener <142091676+soltros@users.noreply.github.com>"]
 description = "Cinnamon-inspired terminal settings center for Hyprland"

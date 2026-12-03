@@ -89,6 +89,7 @@ struct Settings {
     text_scale: u8,
     high_contrast: bool,
     lock_timeout: u16,
+    monitors: Vec<MonitorProfile>,
 }
 
 impl Default for Settings {
@@ -119,6 +120,7 @@ impl Default for Settings {
             text_scale: 100,
             high_contrast: false,
             lock_timeout: 600,
+            monitors: Vec::new(),
         }
     }
 }
@@ -156,17 +158,49 @@ enum Field {
     NetworkManager,
     BluetoothCtl,
     PrinterStatus,
-    Monitors,
+    MonitorPosition(usize),
+    MonitorMode(usize),
+    MonitorScale(usize),
     TvMode,
     Info,
 }
 
 #[derive(Clone)]
 struct Row {
-    label: &'static str,
+    label: String,
     value: String,
     help: &'static str,
     field: Field,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct MonitorProfile {
+    name: String,
+    mode: String,
+    x: i32,
+    y: i32,
+    scale: f64,
+}
+
+impl Default for MonitorProfile {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            mode: "preferred".into(),
+            x: 0,
+            y: 0,
+            scale: 1.0,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct MonitorInfo {
+    profile: MonitorProfile,
+    description: String,
+    modes: Vec<String>,
+    pixel_width: u32,
 }
 
 struct App {
@@ -179,10 +213,23 @@ struct App {
     picker_index: usize,
     in_picker: bool,
     help: bool,
+    monitors: Vec<MonitorInfo>,
 }
 
 impl App {
-    fn new(settings: Settings) -> Self {
+    fn new(mut settings: Settings) -> Self {
+        let mut monitors = read_monitors();
+        for monitor in &mut monitors {
+            if let Some(saved) = settings
+                .monitors
+                .iter()
+                .find(|profile| profile.name == monitor.profile.name)
+            {
+                monitor.profile = saved.clone();
+            } else {
+                settings.monitors.push(monitor.profile.clone());
+            }
+        }
         Self {
             settings,
             category: 0,
@@ -193,13 +240,14 @@ impl App {
             picker_index: 0,
             in_picker: false,
             help: false,
+            monitors,
         }
     }
 
     fn rows(&self) -> Vec<Row> {
         let s = &self.settings;
-        let row = |label, value: String, help, field| Row {
-            label,
+        let row = |label: &str, value: String, help, field| Row {
+            label: label.to_string(),
             value,
             help,
             field,
@@ -323,20 +371,42 @@ impl App {
                     Field::OuterGaps,
                 ),
             ],
-            3 => vec![
-                row(
+            3 => {
+                let mut rows = vec![row(
                     "Connected outputs",
-                    monitor_summary(),
-                    "Read-only status from Hyprland",
-                    Field::Monitors,
-                ),
-                row(
+                    monitor_summary(&self.monitors),
+                    "Live output data; use the per-monitor controls below",
+                    Field::Info,
+                )];
+                for (index, monitor) in self.monitors.iter().enumerate() {
+                    let title = monitor_title(monitor);
+                    rows.push(row(
+                        &format!("{title} placement"),
+                        monitor_placement(index, &self.monitors),
+                        "←/→ moves this output left or right; changes apply immediately",
+                        Field::MonitorPosition(index),
+                    ));
+                    rows.push(row(
+                        &format!("{title} resolution / refresh"),
+                        monitor.profile.mode.clone(),
+                        "←/→ cycles the modes Hyprland reports; applies immediately",
+                        Field::MonitorMode(index),
+                    ));
+                    rows.push(row(
+                        &format!("{title} scale"),
+                        format!("{:.2}", monitor.profile.scale),
+                        "←/→ changes scale by 0.25; applies immediately",
+                        Field::MonitorScale(index),
+                    ));
+                }
+                rows.push(row(
                     "TV gaming mode",
                     "Toggle Steam Big Picture and monitor mode".into(),
                     "Uses the same Quickshell TV mode action as Super+F12",
                     Field::TvMode,
-                ),
-            ],
+                ));
+                rows
+            }
             4 => vec![row(
                 "Keyboard layout",
                 s.keyboard_layout.clone(),
@@ -485,6 +555,21 @@ impl App {
         let Some(row) = self.rows().get(self.selected).cloned() else {
             return;
         };
+        match row.field {
+            Field::MonitorPosition(index) => {
+                self.move_monitor(index, delta);
+                return;
+            }
+            Field::MonitorMode(index) => {
+                self.change_monitor_mode(index, delta);
+                return;
+            }
+            Field::MonitorScale(index) => {
+                self.change_monitor_scale(index, delta);
+                return;
+            }
+            _ => {}
+        }
         let s = &mut self.settings;
         match row.field {
             Field::Layout => cycle(&mut s.layout, &["dwindle", "master", "scrolling"], delta),
@@ -573,6 +658,109 @@ impl App {
         );
     }
 
+    fn move_monitor(&mut self, index: usize, delta: i8) {
+        if self.monitors.len() < 2 || index >= self.monitors.len() || delta == 0 {
+            self.status = "Connect at least two monitors to change their left/right order".into();
+            return;
+        }
+        let mut order = (0..self.monitors.len()).collect::<Vec<_>>();
+        order.sort_by_key(|i| self.monitors[*i].profile.x);
+        let Some(current) = order.iter().position(|i| *i == index) else {
+            return;
+        };
+        let target = (current as isize + delta.signum() as isize)
+            .clamp(0, order.len().saturating_sub(1) as isize) as usize;
+        if current == target {
+            self.status = "Monitor is already at that edge of the layout".into();
+            return;
+        }
+        order.swap(current, target);
+        self.reflow_monitors(&order);
+        self.apply_monitors("Monitor order applied");
+    }
+
+    fn change_monitor_mode(&mut self, index: usize, delta: i8) {
+        let Some(monitor) = self.monitors.get(index) else {
+            return;
+        };
+        if monitor.modes.is_empty() {
+            self.status = format!("Hyprland did not report modes for {}", monitor.profile.name);
+            return;
+        }
+        let modes = monitor.modes.clone();
+        let current = modes
+            .iter()
+            .position(|mode| mode == &monitor.profile.mode)
+            .unwrap_or(0);
+        let next =
+            (current as isize + delta.signum() as isize).rem_euclid(modes.len() as isize) as usize;
+        self.monitors[index].profile.mode = modes[next].clone();
+        let mut order = (0..self.monitors.len()).collect::<Vec<_>>();
+        order.sort_by_key(|i| self.monitors[*i].profile.x);
+        self.reflow_monitors(&order);
+        self.apply_monitors("Display mode applied");
+    }
+
+    fn change_monitor_scale(&mut self, index: usize, delta: i8) {
+        let Some(monitor) = self.monitors.get_mut(index) else {
+            return;
+        };
+        monitor.profile.scale =
+            (monitor.profile.scale + 0.25 * delta.signum() as f64).clamp(0.5, 3.0);
+        let mut order = (0..self.monitors.len()).collect::<Vec<_>>();
+        order.sort_by_key(|i| self.monitors[*i].profile.x);
+        self.reflow_monitors(&order);
+        self.apply_monitors("Display scale applied");
+    }
+
+    fn reflow_monitors(&mut self, order: &[usize]) {
+        let mut x = 0;
+        for index in order {
+            let monitor = &mut self.monitors[*index];
+            monitor.profile.x = x;
+            monitor.profile.y = 0;
+            let (mode_width, _) = mode_dimensions(&monitor.profile.mode);
+            let pixel_width = if mode_width > 0 {
+                mode_width
+            } else {
+                monitor.pixel_width
+            };
+            x += (pixel_width as f64 / monitor.profile.scale).round() as i32;
+        }
+    }
+
+    fn apply_monitors(&mut self, success_message: &str) {
+        let profiles = self
+            .monitors
+            .iter()
+            .map(|monitor| monitor.profile.clone())
+            .collect::<Vec<_>>();
+        for profile in profiles {
+            if let Err(error) = apply_monitor(&profile) {
+                self.persist_monitor_profiles();
+                self.status = format!("Could not apply {}: {error}", profile.name);
+                return;
+            }
+        }
+        self.persist_monitor_profiles();
+        self.status = format!("{success_message}; Ctrl+S saves this layout for future logins");
+    }
+
+    fn persist_monitor_profiles(&mut self) {
+        for monitor in &self.monitors {
+            if let Some(saved) = self
+                .settings
+                .monitors
+                .iter_mut()
+                .find(|profile| profile.name == monitor.profile.name)
+            {
+                *saved = monitor.profile.clone();
+            } else {
+                self.settings.monitors.push(monitor.profile.clone());
+            }
+        }
+    }
+
     fn begin_edit(&mut self) {
         let Some(row) = self.rows().get(self.selected).cloned() else {
             return;
@@ -591,7 +779,6 @@ impl App {
             Field::BluetoothCtl => self.run_tool("bluetoothctl"),
             Field::PrinterStatus => self.run_tool("lpstat"),
             Field::TvMode => self.toggle_tv_mode(),
-            Field::Monitors => self.status = monitor_summary(),
             Field::Info => self.status = row.value,
             _ => self.change_selected(1),
         }
@@ -656,6 +843,7 @@ impl App {
     }
 
     fn save(&mut self) {
+        self.persist_monitor_profiles();
         match save_settings(&self.settings) {
             Ok(path) => match apply_settings(&self.settings) {
                 Ok(message) => self.status = format!("Saved {} · {}", path.display(), message),
@@ -967,7 +1155,7 @@ fn draw_category(frame: &mut Frame, area: Rect, app: &App) {
             ListItem::new(Text::from(vec![
                 Line::from(vec![
                     Span::styled(
-                        row.label,
+                        row.label.as_str(),
                         Style::default()
                             .fg(MOCHA.mauve)
                             .add_modifier(Modifier::BOLD),
@@ -1347,6 +1535,20 @@ hl.on("hyprland.start", function()
         s.text_scale as f32 / 100.0,
         lua_bool(s.high_contrast)
     );
+    let mut monitor_rules = String::new();
+    for monitor in &s.monitors {
+        monitor_rules.push_str(&format!(
+            "hl.monitor({{ output = \"{}\", mode = \"{}\", position = \"{}x{}\", scale = {:.2} }})\n",
+            lua_escape(&monitor.name),
+            lua_escape(&monitor.mode),
+            monitor.x,
+            monitor.y,
+            monitor.scale
+        ));
+    }
+    if let Some(start) = lua.find("hl.on(\"hyprland.start\"") {
+        lua.insert_str(start, &monitor_rules);
+    }
     for (needed, key, command) in [
         (missing_binds[0], "RETURN", s.terminal.as_str()),
         (missing_binds[1], "SPACE", s.launcher.as_str()),
@@ -1572,34 +1774,162 @@ fn collect_images(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn monitor_summary() -> String {
-    let output = Command::new("hyprctl").args(["-j", "monitors"]).output();
-    let Ok(output) = output else {
-        return "Hyprland is not running".into();
-    };
-    if !output.status.success() {
-        return "Hyprland is not running".into();
+fn monitor_summary(monitors: &[MonitorInfo]) -> String {
+    if monitors.is_empty() {
+        return "No connected outputs (run inside Hyprland)".into();
     }
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
-        return "Could not read monitor list".into();
-    };
-    let Some(monitors) = value.as_array() else {
-        return "No monitors found".into();
-    };
-    let names = monitors
+    monitors
         .iter()
         .map(|m| {
-            let name = m.get("name").and_then(|x| x.as_str()).unwrap_or("?");
-            let width = m.get("width").and_then(|x| x.as_i64()).unwrap_or(0);
-            let height = m.get("height").and_then(|x| x.as_i64()).unwrap_or(0);
-            let hz = m.get("refreshRate").and_then(|x| x.as_f64()).unwrap_or(0.0);
-            format!("{name} · {width}×{height} @ {hz:.0}Hz")
+            let (width, height) = mode_dimensions(&m.profile.mode);
+            format!(
+                "{} · {}×{} · {} · {}x{}",
+                monitor_title(m),
+                width,
+                height,
+                m.profile.mode,
+                m.profile.x,
+                m.profile.y
+            )
         })
-        .collect::<Vec<_>>();
-    if names.is_empty() {
-        "No connected monitors".into()
+        .collect::<Vec<_>>()
+        .join("  |  ")
+}
+
+fn read_monitors() -> Vec<MonitorInfo> {
+    let Ok(output) = Command::new("hyprctl").args(["-j", "monitors"]).output() else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+        return Vec::new();
+    };
+    let Some(entries) = value.as_array() else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let name = entry.get("name")?.as_str()?.to_string();
+            let width = entry
+                .get("width")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_default() as u32;
+            let height = entry
+                .get("height")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_default();
+            let refresh = entry
+                .get("refreshRate")
+                .and_then(|v| v.as_f64())
+                .unwrap_or_default();
+            let refresh = format!("{refresh:.2}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string();
+            let current_mode = format!("{width}x{height}@{refresh}");
+            let x = entry.get("x").and_then(|v| v.as_i64()).unwrap_or_default() as i32;
+            let y = entry.get("y").and_then(|v| v.as_i64()).unwrap_or_default() as i32;
+            let scale = entry.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            let mut modes = entry
+                .get("availableModes")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .map(clean_mode)
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>();
+            if !modes.contains(&current_mode) {
+                modes.insert(0, current_mode.clone());
+            }
+            modes.dedup();
+            Some(MonitorInfo {
+                profile: MonitorProfile {
+                    name,
+                    mode: current_mode,
+                    x,
+                    y,
+                    scale,
+                },
+                description: entry
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                modes,
+                pixel_width: width,
+            })
+        })
+        .collect()
+}
+
+fn clean_mode(mode: &str) -> String {
+    mode.trim()
+        .strip_suffix("Hz")
+        .unwrap_or(mode.trim())
+        .to_string()
+}
+
+fn mode_dimensions(mode: &str) -> (u32, u32) {
+    let resolution = mode.split('@').next().unwrap_or(mode);
+    let Some((width, height)) = resolution.split_once('x') else {
+        return (0, 0);
+    };
+    (
+        width.parse().unwrap_or_default(),
+        height.parse().unwrap_or_default(),
+    )
+}
+
+fn monitor_title(monitor: &MonitorInfo) -> String {
+    if monitor.description.is_empty() {
+        monitor.profile.name.clone()
     } else {
-        names.join("  |  ")
+        let description = monitor
+            .description
+            .split(" (")
+            .next()
+            .unwrap_or(&monitor.description);
+        format!("{description} ({})", monitor.profile.name)
+    }
+}
+
+fn monitor_placement(index: usize, monitors: &[MonitorInfo]) -> String {
+    let Some(monitor) = monitors.get(index) else {
+        return "Unavailable".into();
+    };
+    let mut order = (0..monitors.len()).collect::<Vec<_>>();
+    order.sort_by_key(|i| monitors[*i].profile.x);
+    let rank = order.iter().position(|i| *i == index).unwrap_or(0);
+    if rank == 0 {
+        format!("Leftmost · {}x{}", monitor.profile.x, monitor.profile.y)
+    } else {
+        format!(
+            "Right of {} · {}x{}",
+            monitors[order[rank - 1]].profile.name,
+            monitor.profile.x,
+            monitor.profile.y
+        )
+    }
+}
+
+fn apply_monitor(profile: &MonitorProfile) -> io::Result<()> {
+    let specification = format!(
+        "{},{},{}x{},{}",
+        profile.name, profile.mode, profile.x, profile.y, profile.scale
+    );
+    let output = Command::new("hyprctl")
+        .args(["keyword", "monitor", specification.as_str()])
+        .output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ))
     }
 }
 

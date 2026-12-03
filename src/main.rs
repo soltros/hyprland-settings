@@ -48,9 +48,7 @@ const MOCHA: Palette = Palette {
     text: Color::Rgb(205, 214, 244),
     subtext: Color::Rgb(166, 173, 200),
     mauve: Color::Rgb(203, 166, 247),
-    blue: Color::Rgb(137, 180, 250),
     green: Color::Rgb(166, 227, 161),
-    red: Color::Rgb(243, 139, 168),
 };
 
 struct Palette {
@@ -60,9 +58,7 @@ struct Palette {
     text: Color,
     subtext: Color,
     mauve: Color,
-    blue: Color,
     green: Color,
-    red: Color,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -161,8 +157,10 @@ enum Field {
     BluetoothCtl,
     PrinterStatus,
     Monitors,
+    TvMode,
 }
 
+#[derive(Clone)]
 struct Row {
     label: &'static str,
     value: String,
@@ -333,7 +331,7 @@ impl App {
                 ),
                 row(
                     "TV gaming mode",
-                    "Toggle Steam Big Picture and monitor mode",
+                    "Toggle Steam Big Picture and monitor mode".into(),
                     "Uses the same Quickshell TV mode action as Super+F12",
                     Field::TvMode,
                 ),
@@ -1230,7 +1228,7 @@ fn apply_settings(s: &Settings) -> io::Result<String> {
             .status();
     }
 
-    apply_gsettings(s);
+    apply_appearance(s)?;
     let _ = Command::new("hyprctl")
         .arg("reload")
         .stdout(Stdio::null())
@@ -1330,7 +1328,54 @@ hl.on("hyprland.start", function()
     lua
 }
 
-fn apply_gsettings(s: &Settings) {
+fn apply_appearance(s: &Settings) -> io::Result<()> {
+    for version in ["gtk-3.0", "gtk-4.0"] {
+        let path = env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".config"))
+            .join(version)
+            .join("settings.ini");
+        let mut text = fs::read_to_string(&path).unwrap_or_default();
+        set_ini_key(&mut text, "Settings", "gtk-theme-name", &s.gtk_theme);
+        set_ini_key(&mut text, "Settings", "gtk-icon-theme-name", &s.icon_theme);
+        set_ini_key(&mut text, "Settings", "gtk-font-name", &s.font_name);
+        set_ini_key(
+            &mut text,
+            "Settings",
+            "gtk-cursor-theme-name",
+            &s.cursor_theme,
+        );
+        set_ini_key(&mut text, "Settings", "gtk-cursor-theme-size", "24");
+        set_ini_key(
+            &mut text,
+            "Settings",
+            "gtk-application-prefer-dark-theme",
+            "1",
+        );
+        atomic_write_with_backup(&path, text.as_bytes())?;
+    }
+
+    let config_home = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"));
+    for version in ["qt5ct", "qt6ct"] {
+        let path = config_home.join(version).join(format!("{version}.conf"));
+        let mut text = fs::read_to_string(&path).unwrap_or_default();
+        set_ini_key(&mut text, "Appearance", "icon_theme", &s.icon_theme);
+        set_ini_key(&mut text, "Appearance", "style", "kvantum");
+        atomic_write_with_backup(&path, text.as_bytes())?;
+    }
+
+    let kvantum = config_home.join("Kvantum/kvantum.kvconfig");
+    let mut kvantum_text = fs::read_to_string(&kvantum).unwrap_or_default();
+    set_ini_key(
+        &mut kvantum_text,
+        "General",
+        "theme",
+        &format!("catppuccin-{}-blue", s.flavor.to_lowercase()),
+    );
+    atomic_write_with_backup(&kvantum, kvantum_text.as_bytes())?;
+
     let settings = [
         (
             "org.gnome.desktop.interface",
@@ -1380,9 +1425,40 @@ fn apply_gsettings(s: &Settings) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+    Ok(())
+}
+
+fn set_ini_key(text: &mut String, section: &str, key: &str, value: &str) {
+    let header = format!("[{section}]");
+    if let Some(start) = text.lines().position(|line| line.trim() == header) {
+        let mut lines = text.lines().map(str::to_string).collect::<Vec<_>>();
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| line.trim_start().starts_with('['))
+            .map(|offset| start + 1 + offset)
+            .unwrap_or(lines.len());
+        if let Some(index) = (start + 1..end).find(|index| {
+            lines[*index]
+                .split_once('=')
+                .is_some_and(|(name, _)| name.trim() == key)
+        }) {
+            lines[index] = format!("{key}={value}");
+        } else {
+            lines.insert(end, format!("{key}={value}"));
+        }
+        *text = lines.join("\n") + "\n";
+    } else {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("\n{header}\n{key}={value}\n"));
+    }
 }
 
 fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let tmp = path.with_extension("hyprland-settings.tmp");
     fs::write(&tmp, contents)?;
     fs::rename(tmp, path)

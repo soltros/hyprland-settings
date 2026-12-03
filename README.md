@@ -2,7 +2,7 @@
 
 Hyprland Settings is a keyboard-driven system settings center built with Ratatui. It takes inspiration from the breadth and organization of Cinnamon Settings while using Hyprland Lua, XDG settings, and Linux service tools as its backends.
 
-The app includes controls for window layout and decoration, Catppuccin flavors, GTK themes, fonts and icons, wallpaper selection, keyboard and touchpad preferences, PipeWire volume, brightness, preferred applications, startup commands, text scaling, high contrast, idle lock time, and the Quickshell TV mode toggle. Displays provides live output placement, supported resolution/refresh modes, and scale controls. NetworkManager and CUPS status remain read-only; the TUI can open `nmtui` and `bluetoothctl`.
+The app includes controls for window layout and decoration, Catppuccin flavors, GTK themes, fonts and icons, wallpaper selection, keyboard and touchpad preferences, PipeWire volume, brightness, preferred applications, startup commands, text scaling, high contrast, idle lock time, and the Quickshell TV mode toggle. Displays provides live output placement, supported resolution/refresh modes, and scale controls. Network provides Wi-Fi scanning and connection, networking and radio toggles, wired interface connection, saved profile activation/rename/autoconnect/removal, and OpenVPN profile import. Bluetooth provides adapter power, scanning, pairing, connecting, disconnecting, trusting, and forgetting devices. Both sections operate through NetworkManager and BlueZ commands inside the Settings TUI; they do not launch `nmtui` or `bluetoothctl` interactive interfaces.
 
 ## Run
 
@@ -10,7 +10,7 @@ The app includes controls for window layout and decoration, Catppuccin flavors, 
 hyprland-settings
 ```
 
-Use arrow keys to navigate. Left and right change values; Enter edits text or opens a tool; `w` opens the wallpaper picker; `Ctrl+S` writes preferences and applies supported changes; `?` opens help.
+Use arrow keys to navigate. Left and right change values; Enter edits text or performs the selected network/device action; `w` opens the wallpaper picker; `Ctrl+S` writes preferences and applies supported changes; `?` opens help. In Network, select **Refresh network list** to rescan and refresh state. Press `e` on a saved profile to rename it, `a` to toggle autoconnect, and Delete to remove it. Enter on **Import VPN profile** prompts for an OpenVPN configuration path. In Bluetooth, select **Scan for devices**, then Enter to pair or connect, `t` to trust, and Delete to forget a device.
 
 In **Displays**, left and right immediately move an output in the desktop arrangement, cycle its supported resolution/refresh modes, or adjust its scale. `Ctrl+S` saves monitor profiles and writes persistent `hl.monitor(...)` rules for future logins.
 
@@ -18,7 +18,7 @@ Wallpaper images are discovered in `~/Pictures`, `~/Pictures/Wallpapers`, and `/
 
 Preferences live in `~/.config/hyprland-settings/settings.json`. Generated Hyprland Lua is kept in `~/.config/hypr/hyprland-settings.lua`. The application adds a `require("hyprland-settings")` line to `~/.config/hypr/hyprland.lua` when that entrypoint exists. Existing files are backed up under `~/.local/state/hyprland-settings/backups` before the application changes them.
 
-Some settings require their usual system tools. The TUI reports when one is not installed. NetworkManager, BlueZ, CUPS, PipeWire, and brightnessctl remain system services and packages; the application does not replace or reconfigure them wholesale.
+Some settings require their usual system tools. The TUI reports when one is not installed. Network actions require NetworkManager (`nmcli`); VPN import requires the NetworkManager OpenVPN plugin. Bluetooth actions require BlueZ (`bluetoothctl`) and a running Bluetooth service. CUPS, PipeWire, and brightnessctl remain system services and packages; the application does not replace or reconfigure them wholesale.
 
 ## Build
 

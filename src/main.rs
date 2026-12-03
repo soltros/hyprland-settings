@@ -155,8 +155,16 @@ enum Field {
     TextScale,
     HighContrast,
     LockTimeout,
-    NetworkManager,
-    BluetoothCtl,
+    NetworkRefresh,
+    WifiRadio,
+    Networking,
+    WifiNetwork(usize),
+    NetworkDevice(usize),
+    NetworkProfile(usize),
+    VpnImport,
+    BluetoothPower,
+    BluetoothScan,
+    BluetoothDevice(usize),
     PrinterStatus,
     MonitorPosition(usize),
     MonitorMode(usize),
@@ -203,6 +211,58 @@ struct MonitorInfo {
     pixel_width: u32,
 }
 
+#[derive(Clone, Default)]
+struct NetworkSnapshot {
+    wifi_on: bool,
+    networking_on: bool,
+    wifi: Vec<WifiEntry>,
+    devices: Vec<NetworkDeviceInfo>,
+    profiles: Vec<NetworkProfileInfo>,
+}
+
+#[derive(Clone)]
+struct WifiEntry {
+    ssid: String,
+    security: String,
+    signal: String,
+    active: bool,
+}
+#[derive(Clone)]
+struct NetworkDeviceInfo {
+    name: String,
+    kind: String,
+    state: String,
+    connection: String,
+}
+#[derive(Clone)]
+struct NetworkProfileInfo {
+    name: String,
+    kind: String,
+    device: String,
+    autoconnect: bool,
+}
+
+#[derive(Clone, Default)]
+struct BluetoothSnapshot {
+    powered: bool,
+    devices: Vec<BluetoothDeviceInfo>,
+}
+#[derive(Clone)]
+struct BluetoothDeviceInfo {
+    mac: String,
+    name: String,
+    paired: bool,
+    connected: bool,
+    trusted: bool,
+}
+
+#[derive(Clone)]
+enum PromptAction {
+    WifiPassword(String),
+    VpnImport,
+    ProfileRename(usize),
+}
+
 struct App {
     settings: Settings,
     category: usize,
@@ -214,6 +274,9 @@ struct App {
     in_picker: bool,
     help: bool,
     monitors: Vec<MonitorInfo>,
+    network: NetworkSnapshot,
+    bluetooth: BluetoothSnapshot,
+    prompt_action: Option<PromptAction>,
 }
 
 impl App {
@@ -241,6 +304,9 @@ impl App {
             in_picker: false,
             help: false,
             monitors,
+            network: read_network(),
+            bluetooth: read_bluetooth(),
+            prompt_action: None,
         }
     }
 
@@ -489,38 +555,108 @@ impl App {
                 "Semicolon-separated commands; runs once when Hyprland starts",
                 Field::StartupApps,
             )],
-            10 => vec![
-                row(
-                    "NetworkManager",
-                    if command_exists("nmtui") {
-                        "Open nmtui".into()
-                    } else {
-                        "Install networkmanager".into()
-                    },
-                    "Open NetworkManager's terminal interface",
-                    Field::NetworkManager,
-                ),
-                row(
-                    "Connection status",
-                    read_command(
-                        "nmcli",
-                        &["-t", "-f", "DEVICE,STATE", "device"],
-                        "NetworkManager unavailable",
+            10 => {
+                let mut rows = vec![
+                    row(
+                        "Wi-Fi radio",
+                        on_off(self.network.wifi_on),
+                        "Enter or ←/→ toggles Wi-Fi",
+                        Field::WifiRadio,
                     ),
-                    "Read-only NetworkManager device state",
+                    row(
+                        "Networking",
+                        on_off(self.network.networking_on),
+                        "Enter or ←/→ toggles NetworkManager networking",
+                        Field::Networking,
+                    ),
+                    row(
+                        "Refresh network list",
+                        "Scan and reload".into(),
+                        "Rescan Wi-Fi and reload devices and saved connections",
+                        Field::NetworkRefresh,
+                    ),
+                ];
+                for (i, device) in self.network.devices.iter().enumerate() {
+                    rows.push(row(
+                        &format!("{} · {}", device.name, device.kind),
+                        format!("{} · {}", device.state, device.connection),
+                        "Enter connects or disconnects this interface",
+                        Field::NetworkDevice(i),
+                    ));
+                }
+                rows.push(row(
+                    "Available Wi-Fi",
+                    "Select a network to connect".into(),
+                    "Secured networks prompt for a password; open networks connect directly",
                     Field::Info,
-                ),
-            ],
-            11 => vec![row(
-                "Bluetooth control",
-                if command_exists("bluetoothctl") {
-                    "Open bluetoothctl".into()
-                } else {
-                    "Install bluez-utils".into()
-                },
-                "Open the Bluetooth command line for pairing and device control",
-                Field::BluetoothCtl,
-            )],
+                ));
+                for (i, wifi) in self.network.wifi.iter().enumerate() {
+                    rows.push(row(
+                        &wifi.ssid,
+                        format!(
+                            "{} · {}%{}",
+                            wifi.security,
+                            wifi.signal,
+                            if wifi.active { " · connected" } else { "" }
+                        ),
+                        "Enter connects; secured networks ask for a password",
+                        Field::WifiNetwork(i),
+                    ));
+                }
+                rows.push(row(
+                    "Saved connections",
+                    "Activate, rename, autoconnect, or delete".into(),
+                    "NetworkManager saved profiles",
+                    Field::Info,
+                ));
+                for (i, profile) in self.network.profiles.iter().enumerate() {
+                    rows.push(row(&profile.name, format!("{} · {} · autoconnect {}", profile.kind, profile.device, on_off(profile.autoconnect == true)), "Enter activates/deactivates; e renames; a toggles autoconnect; Delete removes", Field::NetworkProfile(i)));
+                }
+                rows.push(row("Import VPN profile", "OpenVPN / NetworkManager profile".into(), "Enter the path to a VPN config file; NetworkManager VPN plugins may be required", Field::VpnImport));
+                rows
+            }
+            11 => {
+                let mut rows = vec![
+                    row(
+                        "Bluetooth adapter",
+                        on_off(self.bluetooth.powered),
+                        "Enter or ←/→ toggles adapter power",
+                        Field::BluetoothPower,
+                    ),
+                    row(
+                        "Scan for devices",
+                        "Start 10-second scan".into(),
+                        "Enter scans nearby Bluetooth devices then refreshes the list",
+                        Field::BluetoothScan,
+                    ),
+                ];
+                for (i, device) in self.bluetooth.devices.iter().enumerate() {
+                    rows.push(row(
+                        &device.name,
+                        format!(
+                            "{} · {} · {}",
+                            if device.paired {
+                                "paired"
+                            } else {
+                                "not paired"
+                            },
+                            if device.connected {
+                                "connected"
+                            } else {
+                                "disconnected"
+                            },
+                            if device.trusted {
+                                "trusted"
+                            } else {
+                                "not trusted"
+                            }
+                        ),
+                        "Enter pairs or connects/disconnects; t trust toggle; Delete forget device",
+                        Field::BluetoothDevice(i),
+                    ));
+                }
+                rows
+            }
             12 => vec![row(
                 "Printer status",
                 read_command("lpstat", &["-p", "-d"], "CUPS is not installed"),
@@ -787,8 +923,30 @@ impl App {
             Field::ActiveBorder => self.editing = Some(self.settings.active_border.clone()),
             Field::InactiveBorder => self.editing = Some(self.settings.inactive_border.clone()),
             Field::StartupApps => self.editing = Some(self.settings.startup_apps.join("; ")),
-            Field::NetworkManager => self.run_tool("nmtui"),
-            Field::BluetoothCtl => self.run_tool("bluetoothctl"),
+            Field::NetworkRefresh => self.refresh_network(),
+            Field::WifiRadio => self.network_action(&[
+                "radio",
+                "wifi",
+                if self.network.wifi_on { "off" } else { "on" },
+            ]),
+            Field::Networking => self.network_action(&[
+                "networking",
+                if self.network.networking_on {
+                    "off"
+                } else {
+                    "on"
+                },
+            ]),
+            Field::NetworkDevice(i) => self.network_device_action(i),
+            Field::WifiNetwork(i) => self.connect_wifi(i),
+            Field::NetworkProfile(i) => self.activate_profile(i),
+            Field::VpnImport => {
+                self.editing = Some(String::new());
+                self.prompt_action = Some(PromptAction::VpnImport);
+            }
+            Field::BluetoothPower => self.bluetooth_power(),
+            Field::BluetoothScan => self.bluetooth_scan(),
+            Field::BluetoothDevice(i) => self.bluetooth_device_action(i),
             Field::PrinterStatus => self.run_tool("lpstat"),
             Field::TvMode => self.toggle_tv_mode(),
             Field::Info => self.status = row.value,
@@ -800,7 +958,14 @@ impl App {
         let Some(row) = self.rows().get(self.selected).cloned() else {
             return;
         };
-        if matches!(row.field, Field::Wallpaper) {
+        if matches!(row.field, Field::NetworkProfile(i) if i < self.network.profiles.len()) {
+            let i = match row.field {
+                Field::NetworkProfile(i) => i,
+                _ => unreachable!(),
+            };
+            self.editing = Some(self.network.profiles[i].name.clone());
+            self.prompt_action = Some(PromptAction::ProfileRename(i));
+        } else if matches!(row.field, Field::Wallpaper) {
             self.editing = Some(self.settings.wallpaper.clone());
         } else {
             self.begin_edit();
@@ -812,6 +977,14 @@ impl App {
             return;
         };
         let value = value.trim().to_string();
+        if let Some(action) = self.prompt_action.take() {
+            match action {
+                PromptAction::WifiPassword(ssid) => self.connect_wifi_with_password(&ssid, &value),
+                PromptAction::VpnImport => self.import_vpn(&value),
+                PromptAction::ProfileRename(i) => self.rename_profile(i, &value),
+            }
+            return;
+        }
         let Some(row) = self.rows().get(self.selected).cloned() else {
             return;
         };
@@ -880,6 +1053,213 @@ impl App {
         } else {
             self.status = format!("Returned from {command}");
         }
+    }
+
+    fn refresh_network(&mut self) {
+        if command_exists("nmcli") {
+            let _ = Command::new("nmcli")
+                .args(["device", "wifi", "rescan"])
+                .output();
+        }
+        self.network = read_network();
+        self.bluetooth = read_bluetooth();
+        self.status =
+            "Network, saved connections, Wi-Fi scan, and Bluetooth devices refreshed".into();
+    }
+
+    fn network_action(&mut self, args: &[&str]) {
+        match Command::new("nmcli").args(args).output() {
+            Ok(out) if out.status.success() => {
+                self.status = "NetworkManager setting updated".into()
+            }
+            Ok(out) => {
+                self.status = format!(
+                    "NetworkManager: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+            }
+            Err(_) => self.status = "nmcli is unavailable; install NetworkManager".into(),
+        }
+        self.network = read_network();
+    }
+
+    fn connect_wifi(&mut self, index: usize) {
+        let Some(entry) = self.network.wifi.get(index).cloned() else {
+            return;
+        };
+        if entry.active {
+            self.status = format!("Already connected to {}", entry.ssid);
+            return;
+        }
+        if entry.security.is_empty() || entry.security == "--" {
+            self.run_nmcli(&["device", "wifi", "connect", &entry.ssid]);
+        } else {
+            self.editing = Some(String::new());
+            self.prompt_action = Some(PromptAction::WifiPassword(entry.ssid));
+        }
+    }
+
+    fn connect_wifi_with_password(&mut self, ssid: &str, password: &str) {
+        self.run_nmcli(&["device", "wifi", "connect", ssid, "password", password]);
+    }
+
+    fn run_nmcli(&mut self, args: &[&str]) {
+        match Command::new("nmcli").args(args).output() {
+            Ok(out) if out.status.success() => {
+                self.status = String::from_utf8_lossy(&out.stdout).trim().to_string()
+            }
+            Ok(out) => {
+                self.status = format!(
+                    "NetworkManager: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+            }
+            Err(_) => self.status = "nmcli is unavailable; install NetworkManager".into(),
+        }
+        self.network = read_network();
+    }
+
+    fn network_device_action(&mut self, index: usize) {
+        let Some(device) = self.network.devices.get(index).cloned() else {
+            return;
+        };
+        let args = if device.state.starts_with("connected") {
+            vec!["device", "disconnect", device.name.as_str()]
+        } else {
+            vec!["device", "connect", device.name.as_str()]
+        };
+        self.run_nmcli(&args);
+    }
+
+    fn activate_profile(&mut self, index: usize) {
+        let Some(profile) = self.network.profiles.get(index).cloned() else {
+            return;
+        };
+        if profile.device == "--" {
+            self.run_nmcli(&["connection", "up", "id", &profile.name]);
+        } else if self
+            .network
+            .devices
+            .iter()
+            .any(|d| d.connection == profile.name)
+        {
+            self.run_nmcli(&["connection", "down", "id", &profile.name]);
+        } else {
+            self.run_nmcli(&["connection", "up", "id", &profile.name]);
+        }
+    }
+
+    fn toggle_profile_autoconnect(&mut self, index: usize) {
+        let Some(p) = self.network.profiles.get(index).cloned() else {
+            return;
+        };
+        self.run_nmcli(&[
+            "connection",
+            "modify",
+            "id",
+            &p.name,
+            "connection.autoconnect",
+            if p.autoconnect { "no" } else { "yes" },
+        ]);
+    }
+
+    fn delete_profile(&mut self, index: usize) {
+        let Some(p) = self.network.profiles.get(index).cloned() else {
+            return;
+        };
+        self.run_nmcli(&["connection", "delete", "id", &p.name]);
+    }
+
+    fn rename_profile(&mut self, index: usize, name: &str) {
+        let Some(p) = self.network.profiles.get(index).cloned() else {
+            return;
+        };
+        self.run_nmcli(&["connection", "modify", "id", &p.name, "connection.id", name]);
+    }
+
+    fn import_vpn(&mut self, path: &str) {
+        match Command::new("nmcli")
+            .args(["connection", "import", "type", "openvpn", "file", path])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                self.status = String::from_utf8_lossy(&out.stdout).trim().into()
+            }
+            Ok(out) => {
+                self.status = format!(
+                    "VPN import failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+            }
+            Err(_) => self.status = "nmcli is unavailable".into(),
+        }
+        self.network = read_network();
+    }
+
+    fn bluetooth_power(&mut self) {
+        let cmd = if self.bluetooth.powered { "off" } else { "on" };
+        self.bt_command(&["power", cmd]);
+    }
+
+    fn bluetooth_scan(&mut self) {
+        self.status = "Scanning Bluetooth devices for 10 seconds…".into();
+        let _ = Command::new("bluetoothctl")
+            .args(["--timeout", "10", "scan", "on"])
+            .output();
+        self.bluetooth = read_bluetooth();
+        self.status = format!(
+            "Bluetooth scan complete · {} device(s) found",
+            self.bluetooth.devices.len()
+        );
+    }
+
+    fn bluetooth_device_action(&mut self, index: usize) {
+        let Some(device) = self.bluetooth.devices.get(index).cloned() else {
+            return;
+        };
+        if device.connected {
+            self.bt_command(&["disconnect", &device.mac]);
+        } else if device.paired {
+            self.bt_command(&["connect", &device.mac]);
+        } else {
+            self.bluetooth_pair(&device.mac, "");
+        }
+    }
+
+    fn bluetooth_pair(&mut self, mac: &str, _pin: &str) {
+        match Command::new("bluetoothctl")
+            .args(["--agent", "KeyboardDisplay", "pair", mac])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                self.status = String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .replace('\n', " · ")
+            }
+            Ok(out) => {
+                self.status = format!(
+                    "Bluetooth pairing: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+            }
+            Err(_) => self.status = "bluetoothctl is unavailable; install bluez-utils".into(),
+        }
+        self.bluetooth = read_bluetooth();
+    }
+
+    fn bt_command(&mut self, args: &[&str]) {
+        match Command::new("bluetoothctl").args(args).output() {
+            Ok(out) if out.status.success() => {
+                self.status = String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .replace('\n', " · ")
+            }
+            Ok(out) => {
+                self.status = format!("Bluetooth: {}", String::from_utf8_lossy(&out.stderr).trim())
+            }
+            Err(_) => self.status = "bluetoothctl is unavailable; install bluez-utils".into(),
+        }
+        self.bluetooth = read_bluetooth();
     }
 
     fn toggle_tv_mode(&mut self) {
@@ -985,6 +1365,12 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                 } => {
                     app.category = (app.category + 1) % CATEGORIES.len();
                     app.selected = 0;
+                    if app.category == 10 {
+                        app.network = read_network();
+                    }
+                    if app.category == 11 {
+                        app.bluetooth = read_bluetooth();
+                    }
                 }
                 KeyEvent {
                     code: KeyCode::BackTab,
@@ -992,6 +1378,12 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                 } => {
                     app.category = (app.category + CATEGORIES.len() - 1) % CATEGORIES.len();
                     app.selected = 0;
+                    if app.category == 10 {
+                        app.network = read_network();
+                    }
+                    if app.category == 11 {
+                        app.bluetooth = read_bluetooth();
+                    }
                 }
                 KeyEvent {
                     code: KeyCode::Up, ..
@@ -1032,6 +1424,52 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                     code: KeyCode::Char('e'),
                     ..
                 } => app.begin_text_edit(),
+                KeyEvent {
+                    code: KeyCode::Char('a'),
+                    ..
+                } => {
+                    if let Some(Row {
+                        field: Field::NetworkProfile(i),
+                        ..
+                    }) = app.rows().get(app.selected).cloned()
+                    {
+                        app.toggle_profile_autoconnect(i);
+                    }
+                }
+                KeyEvent {
+                    code: KeyCode::Char('t'),
+                    ..
+                } => {
+                    if let Some(Row {
+                        field: Field::BluetoothDevice(i),
+                        ..
+                    }) = app.rows().get(app.selected).cloned()
+                    {
+                        if let Some(device) = app.bluetooth.devices.get(i).cloned() {
+                            app.bt_command(&["trust", &device.mac]);
+                        }
+                    }
+                }
+                KeyEvent {
+                    code: KeyCode::Delete,
+                    ..
+                } => {
+                    if let Some(Row {
+                        field: Field::NetworkProfile(i),
+                        ..
+                    }) = app.rows().get(app.selected).cloned()
+                    {
+                        app.delete_profile(i);
+                    } else if let Some(Row {
+                        field: Field::BluetoothDevice(i),
+                        ..
+                    }) = app.rows().get(app.selected).cloned()
+                    {
+                        if let Some(device) = app.bluetooth.devices.get(i).cloned() {
+                            app.bt_command(&["remove", &device.mac]);
+                        }
+                    }
+                }
                 KeyEvent {
                     code: KeyCode::Enter,
                     ..
@@ -1198,16 +1636,20 @@ fn draw_help(frame: &mut Frame) {
         "",
         "↑ / ↓ or j / k   Move through categories and settings",
         "← / → or h / l   Change a value",
-        "Enter             Edit text, open a picker, or activate a tool",
+        "Enter             Edit, connect, pair, or activate the selected item",
         "w                 Choose a wallpaper",
-        "e                 Enter a path or command",
+        "e                 Edit text, rename a connection, or enter a VPN path",
+        "a                 Toggle saved connection autoconnect",
+        "t                 Trust selected Bluetooth device",
+        "Delete            Remove saved connection or forget Bluetooth device",
+        "Network/Bluetooth  Refresh row, Wi-Fi scan, and per-device/profile actions",
         "Ctrl+S            Save preferences and apply supported settings",
         "Tab / Shift+Tab   Change category",
         "? / Esc           Close this guide",
         "q / Esc           Quit",
         "",
         "Files written under ~/.config/hypr and ~/.config/hyprland-settings.",
-        "System controls use installed Arch tools such as wpctl, nmcli, and bluetoothctl.",
+        "Network and Bluetooth controls use NetworkManager and BlueZ through nmcli/bluetoothctl.",
         "",
         "Press ? or Esc to return.",
     ];
@@ -1258,7 +1700,14 @@ fn draw_picker(frame: &mut Frame, app: &App) {
 fn draw_edit(frame: &mut Frame, app: &App) {
     let area = centered(frame.area(), 84, 7);
     frame.render_widget(Clear, area);
-    let prompt = app.editing.as_deref().unwrap_or_default();
+    let raw_prompt = app.editing.as_deref().unwrap_or_default();
+    let masked;
+    let prompt = if matches!(app.prompt_action, Some(PromptAction::WifiPassword(_))) {
+        masked = "•".repeat(raw_prompt.chars().count());
+        masked.as_str()
+    } else {
+        raw_prompt
+    };
     let panel = Paragraph::new(format!(
         "{}\n\n{}▏",
         app.rows()
@@ -1281,7 +1730,10 @@ fn draw_edit(frame: &mut Frame, app: &App) {
 
 fn handle_edit(key: KeyEvent, app: &mut App) {
     match key.code {
-        KeyCode::Esc => app.editing = None,
+        KeyCode::Esc => {
+            app.editing = None;
+            app.prompt_action = None;
+        }
         KeyCode::Enter => app.commit_edit(),
         KeyCode::Backspace => {
             if let Some(v) = app.editing.as_mut() {
@@ -1975,6 +2427,128 @@ fn brightness_summary() -> String {
         }
     }
     current
+}
+
+fn read_network() -> NetworkSnapshot {
+    let mut snap = NetworkSnapshot::default();
+    snap.wifi_on = read_command("nmcli", &["radio", "wifi"], "disabled").trim() == "enabled";
+    snap.networking_on = read_command("nmcli", &["networking"], "disabled").trim() == "enabled";
+    let devices = command_lines(
+        "nmcli",
+        &[
+            "-t",
+            "--escape",
+            "no",
+            "-f",
+            "DEVICE,TYPE,STATE,CONNECTION",
+            "device",
+        ],
+    );
+    for line in devices {
+        let f = line.splitn(4, ':').collect::<Vec<_>>();
+        if f.len() == 4 {
+            snap.devices.push(NetworkDeviceInfo {
+                name: f[0].into(),
+                kind: f[1].into(),
+                state: f[2].into(),
+                connection: f[3].into(),
+            });
+        }
+    }
+    let wifi = command_lines(
+        "nmcli",
+        &[
+            "-t",
+            "--escape",
+            "no",
+            "-f",
+            "IN-USE,SSID,SECURITY,SIGNAL",
+            "device",
+            "wifi",
+            "list",
+        ],
+    );
+    let mut seen = std::collections::HashSet::new();
+    for line in wifi {
+        let f = line.splitn(4, ':').collect::<Vec<_>>();
+        if f.len() == 4 && !f[1].is_empty() && seen.insert(f[1].to_string()) {
+            snap.wifi.push(WifiEntry {
+                active: f[0] == "*",
+                ssid: f[1].into(),
+                security: f[2].into(),
+                signal: f[3].into(),
+            });
+        }
+    }
+    let profiles = command_lines(
+        "nmcli",
+        &[
+            "-t",
+            "--escape",
+            "no",
+            "-f",
+            "NAME,TYPE,DEVICE,AUTOCONNECT",
+            "connection",
+            "show",
+        ],
+    );
+    for line in profiles {
+        let f = line.splitn(4, ':').collect::<Vec<_>>();
+        if f.len() == 4 {
+            snap.profiles.push(NetworkProfileInfo {
+                name: f[0].into(),
+                kind: f[1].into(),
+                device: f[2].into(),
+                autoconnect: f[3] == "yes",
+            });
+        }
+    }
+    snap
+}
+
+fn read_bluetooth() -> BluetoothSnapshot {
+    let mut snap = BluetoothSnapshot::default();
+    let info = command_lines("bluetoothctl", &["show"]);
+    snap.powered = info.iter().any(|line| line.trim() == "Powered: yes");
+    let paired = command_lines("bluetoothctl", &["paired-devices"]);
+    let connected = command_lines("bluetoothctl", &["devices", "Connected"]);
+    let listed = command_lines("bluetoothctl", &["devices"]);
+    let mut seen = std::collections::HashSet::new();
+    for line in listed {
+        let mut parts = line.splitn(3, ' ');
+        if parts.next() != Some("Device") {
+            continue;
+        }
+        let Some(mac) = parts.next() else {
+            continue;
+        };
+        let name = parts.next().unwrap_or("Unknown device").to_string();
+        if !seen.insert(mac.to_string()) {
+            continue;
+        }
+        let device_info = command_lines("bluetoothctl", &["info", mac]);
+        snap.devices.push(BluetoothDeviceInfo {
+            mac: mac.into(),
+            name,
+            paired: paired.iter().any(|s| s.contains(mac)),
+            connected: connected.iter().any(|s| s.contains(mac)),
+            trusted: device_info.iter().any(|line| line.trim() == "Trusted: yes"),
+        });
+    }
+    snap
+}
+
+fn command_lines(command: &str, args: &[&str]) -> Vec<String> {
+    let Ok(out) = Command::new(command).args(args).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 fn read_command(command: &str, args: &[&str], fallback: &str) -> String {

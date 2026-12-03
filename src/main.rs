@@ -1,0 +1,1599 @@
+use std::{
+    env, fs,
+    io::{self, Stdout},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{
+    backend::CrosstermBackend,
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span, Text},
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
+    Frame, Terminal,
+};
+use serde::{Deserialize, Serialize};
+
+type Tui = Terminal<CrosstermBackend<Stdout>>;
+
+const CATEGORIES: &[(&str, &str)] = &[
+    ("Appearance", "Wallpaper, colors, themes, fonts, and icons"),
+    ("Windows", "Tiling, focus, borders, and effects"),
+    ("Workspaces", "Workspace behavior and layout"),
+    ("Displays", "Connected monitors and display state"),
+    ("Keyboard", "Keyboard layout and repeat behavior"),
+    ("Mouse & Touchpad", "Pointer speed and touchpad preferences"),
+    ("Sound", "Output volume and mute"),
+    ("Power", "Brightness and session idle behavior"),
+    ("Preferred Apps", "Terminal, file manager, and launcher"),
+    ("Startup Apps", "Commands launched with Hyprland"),
+    ("Network", "NetworkManager connections"),
+    ("Bluetooth", "Bluetooth devices and pairing"),
+    ("Printers", "CUPS printer status"),
+    ("Accessibility", "Text scale and accessible colors"),
+    ("Privacy", "Lock and idle settings"),
+];
+
+const MOCHA: Palette = Palette {
+    base: Color::Rgb(30, 30, 46),
+    mantle: Color::Rgb(24, 24, 37),
+    surface: Color::Rgb(49, 50, 68),
+    text: Color::Rgb(205, 214, 244),
+    subtext: Color::Rgb(166, 173, 200),
+    mauve: Color::Rgb(203, 166, 247),
+    blue: Color::Rgb(137, 180, 250),
+    green: Color::Rgb(166, 227, 161),
+    red: Color::Rgb(243, 139, 168),
+};
+
+struct Palette {
+    base: Color,
+    mantle: Color,
+    surface: Color,
+    text: Color,
+    subtext: Color,
+    mauve: Color,
+    blue: Color,
+    green: Color,
+    red: Color,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    layout: String,
+    inner_gaps: u8,
+    outer_gaps: u8,
+    border_size: u8,
+    rounding: u8,
+    animations: bool,
+    blur: bool,
+    active_border: String,
+    inactive_border: String,
+    flavor: String,
+    gtk_theme: String,
+    icon_theme: String,
+    cursor_theme: String,
+    font_name: String,
+    wallpaper: String,
+    keyboard_layout: String,
+    mouse_sensitivity: i8,
+    natural_scroll: bool,
+    terminal: String,
+    file_manager: String,
+    launcher: String,
+    startup_apps: Vec<String>,
+    text_scale: u8,
+    high_contrast: bool,
+    lock_timeout: u16,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            layout: "dwindle".into(),
+            inner_gaps: 6,
+            outer_gaps: 12,
+            border_size: 2,
+            rounding: 0,
+            animations: true,
+            blur: true,
+            active_border: "cba6f7".into(),
+            inactive_border: "45475a".into(),
+            flavor: "Mocha".into(),
+            gtk_theme: "catppuccin-mocha-blue-standard".into(),
+            icon_theme: "Papirus-Dark".into(),
+            cursor_theme: "catppuccin-mocha-dark-cursors".into(),
+            font_name: "Inter 9".into(),
+            wallpaper: String::new(),
+            keyboard_layout: "us".into(),
+            mouse_sensitivity: 0,
+            natural_scroll: true,
+            terminal: "kitty".into(),
+            file_manager: "thunar".into(),
+            launcher: "fuzzel".into(),
+            startup_apps: Vec::new(),
+            text_scale: 100,
+            high_contrast: false,
+            lock_timeout: 600,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Field {
+    Wallpaper,
+    Flavor,
+    GtkTheme,
+    IconTheme,
+    CursorTheme,
+    FontName,
+    Layout,
+    InnerGaps,
+    OuterGaps,
+    BorderSize,
+    Rounding,
+    Animations,
+    Blur,
+    ActiveBorder,
+    InactiveBorder,
+    KeyboardLayout,
+    MouseSensitivity,
+    NaturalScroll,
+    Volume,
+    Mute,
+    Brightness,
+    Terminal,
+    FileManager,
+    Launcher,
+    StartupApps,
+    TextScale,
+    HighContrast,
+    LockTimeout,
+    NetworkManager,
+    BluetoothCtl,
+    PrinterStatus,
+    Monitors,
+}
+
+struct Row {
+    label: &'static str,
+    value: String,
+    help: &'static str,
+    field: Field,
+}
+
+struct App {
+    settings: Settings,
+    category: usize,
+    selected: usize,
+    status: String,
+    editing: Option<String>,
+    picker: Option<Vec<PathBuf>>,
+    picker_index: usize,
+    in_picker: bool,
+    help: bool,
+}
+
+impl App {
+    fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            category: 0,
+            selected: 0,
+            status: "↑/↓ navigate · ←/→ change · Enter edit · Ctrl+S save · ? help · q quit".into(),
+            editing: None,
+            picker: None,
+            picker_index: 0,
+            in_picker: false,
+            help: false,
+        }
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let s = &self.settings;
+        let row = |label, value: String, help, field| Row {
+            label,
+            value,
+            help,
+            field,
+        };
+        match self.category {
+            0 => vec![
+                row(
+                    "Wallpaper",
+                    if s.wallpaper.is_empty() {
+                        "Choose an image".into()
+                    } else {
+                        s.wallpaper.clone()
+                    },
+                    "Press Enter or w to browse common image folders; e to enter a path",
+                    Field::Wallpaper,
+                ),
+                row(
+                    "Catppuccin flavor",
+                    s.flavor.clone(),
+                    "Cycle Mocha, Frappe, Macchiato, and Latte",
+                    Field::Flavor,
+                ),
+                row(
+                    "GTK theme",
+                    s.gtk_theme.clone(),
+                    "Applied through gsettings when available",
+                    Field::GtkTheme,
+                ),
+                row(
+                    "Icon theme",
+                    s.icon_theme.clone(),
+                    "Applied to GTK and Qt applications",
+                    Field::IconTheme,
+                ),
+                row(
+                    "Cursor theme",
+                    s.cursor_theme.clone(),
+                    "Applied to GTK and Hyprland applications",
+                    Field::CursorTheme,
+                ),
+                row(
+                    "Interface font",
+                    s.font_name.clone(),
+                    "GTK interface font; press e to enter a font name",
+                    Field::FontName,
+                ),
+            ],
+            1 => vec![
+                row(
+                    "Tiling layout",
+                    s.layout.clone(),
+                    "Cycle dwindle, master, and scrolling",
+                    Field::Layout,
+                ),
+                row(
+                    "Inner gaps",
+                    s.inner_gaps.to_string(),
+                    "Space between tiled windows",
+                    Field::InnerGaps,
+                ),
+                row(
+                    "Outer gaps",
+                    s.outer_gaps.to_string(),
+                    "Space around the workspace edges",
+                    Field::OuterGaps,
+                ),
+                row(
+                    "Border size",
+                    s.border_size.to_string(),
+                    "Hyprland window border width",
+                    Field::BorderSize,
+                ),
+                row(
+                    "Window corner radius",
+                    s.rounding.to_string(),
+                    "Set to 0 for square window corners",
+                    Field::Rounding,
+                ),
+                row(
+                    "Animations",
+                    on_off(s.animations),
+                    "Enable or disable Hyprland animations",
+                    Field::Animations,
+                ),
+                row(
+                    "Background blur",
+                    on_off(s.blur),
+                    "Enable or disable the Hyprland blur effect",
+                    Field::Blur,
+                ),
+                row(
+                    "Active border color",
+                    s.active_border.clone(),
+                    "Catppuccin hex color without #",
+                    Field::ActiveBorder,
+                ),
+                row(
+                    "Inactive border color",
+                    s.inactive_border.clone(),
+                    "Catppuccin hex color without #",
+                    Field::InactiveBorder,
+                ),
+            ],
+            2 => vec![
+                row(
+                    "Workspace model",
+                    "Hyprland dynamic workspaces".into(),
+                    "Hyprland creates workspaces as you use them; use Super+number to switch",
+                    Field::Monitors,
+                ),
+                row(
+                    "Inner gaps",
+                    s.inner_gaps.to_string(),
+                    "Shared with Windows → Inner gaps",
+                    Field::InnerGaps,
+                ),
+                row(
+                    "Outer gaps",
+                    s.outer_gaps.to_string(),
+                    "Shared with Windows → Outer gaps",
+                    Field::OuterGaps,
+                ),
+            ],
+            3 => vec![
+                row(
+                    "Connected outputs",
+                    monitor_summary(),
+                    "Read-only status from Hyprland",
+                    Field::Monitors,
+                ),
+                row(
+                    "TV gaming mode",
+                    "Toggle Steam Big Picture and monitor mode",
+                    "Uses the same Quickshell TV mode action as Super+F12",
+                    Field::TvMode,
+                ),
+            ],
+            4 => vec![row(
+                "Keyboard layout",
+                s.keyboard_layout.clone(),
+                "XKB layout name, for example us or us,ru",
+                Field::KeyboardLayout,
+            )],
+            5 => vec![
+                row(
+                    "Pointer sensitivity",
+                    s.mouse_sensitivity.to_string(),
+                    "Hyprland sensitivity from -1.0 to 1.0; use ←/→",
+                    Field::MouseSensitivity,
+                ),
+                row(
+                    "Natural scrolling",
+                    on_off(s.natural_scroll),
+                    "Toggle natural scrolling for touchpads",
+                    Field::NaturalScroll,
+                ),
+            ],
+            6 => vec![
+                row(
+                    "Output volume",
+                    read_command(
+                        "wpctl",
+                        &["get-volume", "@DEFAULT_AUDIO_SINK@"],
+                        "PipeWire unavailable",
+                    ),
+                    "←/→ changes the default PipeWire sink by 5%",
+                    Field::Volume,
+                ),
+                row(
+                    "Mute output",
+                    "Toggle with Enter".into(),
+                    "Toggle mute on the default PipeWire sink",
+                    Field::Mute,
+                ),
+            ],
+            7 => vec![
+                row(
+                    "Screen brightness",
+                    brightness_summary(),
+                    "←/→ adjusts brightness by 5% using brightnessctl",
+                    Field::Brightness,
+                ),
+                row(
+                    "Lock after idle",
+                    format!("{} seconds", s.lock_timeout),
+                    "Idle lock timeout used by the generated Hypridle configuration",
+                    Field::LockTimeout,
+                ),
+            ],
+            8 => vec![
+                row(
+                    "Terminal",
+                    s.terminal.clone(),
+                    "Default terminal command; e to edit",
+                    Field::Terminal,
+                ),
+                row(
+                    "File manager",
+                    s.file_manager.clone(),
+                    "Default file manager command; e to edit",
+                    Field::FileManager,
+                ),
+                row(
+                    "Application launcher",
+                    s.launcher.clone(),
+                    "Application launcher command; e to edit",
+                    Field::Launcher,
+                ),
+            ],
+            9 => vec![row(
+                "Startup commands",
+                if s.startup_apps.is_empty() {
+                    "None".into()
+                } else {
+                    s.startup_apps.join("; ")
+                },
+                "Semicolon-separated commands; runs once when Hyprland starts",
+                Field::StartupApps,
+            )],
+            10 => vec![
+                row(
+                    "NetworkManager",
+                    if command_exists("nmtui") {
+                        "Open nmtui".into()
+                    } else {
+                        "Install networkmanager".into()
+                    },
+                    "Open NetworkManager's terminal interface",
+                    Field::NetworkManager,
+                ),
+                row(
+                    "Connection status",
+                    read_command(
+                        "nmcli",
+                        &["-t", "-f", "DEVICE,STATE", "device"],
+                        "NetworkManager unavailable",
+                    ),
+                    "Read-only NetworkManager device state",
+                    Field::Monitors,
+                ),
+            ],
+            11 => vec![row(
+                "Bluetooth control",
+                if command_exists("bluetoothctl") {
+                    "Open bluetoothctl".into()
+                } else {
+                    "Install bluez-utils".into()
+                },
+                "Open the Bluetooth command line for pairing and device control",
+                Field::BluetoothCtl,
+            )],
+            12 => vec![row(
+                "Printer status",
+                read_command("lpstat", &["-p", "-d"], "CUPS is not installed"),
+                "Read-only printer status from CUPS",
+                Field::PrinterStatus,
+            )],
+            13 => vec![
+                row(
+                    "Text scaling",
+                    format!("{}%", s.text_scale),
+                    "Adjust GTK text scaling",
+                    Field::TextScale,
+                ),
+                row(
+                    "High contrast",
+                    on_off(s.high_contrast),
+                    "Toggle GTK high-contrast preference",
+                    Field::HighContrast,
+                ),
+            ],
+            14 => vec![row(
+                "Idle lock timeout",
+                format!("{} seconds", s.lock_timeout),
+                "Used by Hypridle; choose 0 to disable automatic locking",
+                Field::LockTimeout,
+            )],
+            _ => Vec::new(),
+        }
+    }
+
+    fn change_selected(&mut self, delta: i8) {
+        let Some(row) = self.rows().get(self.selected).cloned() else {
+            return;
+        };
+        let s = &mut self.settings;
+        match row.field {
+            Field::Layout => cycle(&mut s.layout, &["dwindle", "master", "scrolling"], delta),
+            Field::InnerGaps => {
+                s.inner_gaps = (s.inner_gaps as i16 + delta as i16).clamp(0, 64) as u8
+            }
+            Field::OuterGaps => {
+                s.outer_gaps = (s.outer_gaps as i16 + delta as i16).clamp(0, 128) as u8
+            }
+            Field::BorderSize => {
+                s.border_size = (s.border_size as i16 + delta as i16).clamp(0, 12) as u8
+            }
+            Field::Rounding => s.rounding = (s.rounding as i16 + delta as i16).clamp(0, 32) as u8,
+            Field::Animations => s.animations = !s.animations,
+            Field::Blur => s.blur = !s.blur,
+            Field::ActiveBorder => cycle_color(&mut s.active_border, delta),
+            Field::InactiveBorder => cycle_color(&mut s.inactive_border, delta),
+            Field::Flavor => {
+                cycle(
+                    &mut s.flavor,
+                    &["Mocha", "Frappe", "Macchiato", "Latte"],
+                    delta,
+                );
+                s.gtk_theme = format!("catppuccin-{}-blue-standard", s.flavor.to_lowercase());
+                let (active, inactive) = match s.flavor.as_str() {
+                    "Frappe" => ("ca9ee6", "51576d"),
+                    "Macchiato" => ("c6a0f6", "494d64"),
+                    "Latte" => ("8839ef", "acb0be"),
+                    _ => ("cba6f7", "45475a"),
+                };
+                s.active_border = active.into();
+                s.inactive_border = inactive.into();
+            }
+            Field::GtkTheme => cycle(
+                &mut s.gtk_theme,
+                &[
+                    "catppuccin-mocha-blue-standard",
+                    "catppuccin-frappe-blue-standard",
+                    "Adwaita-dark",
+                ],
+                delta,
+            ),
+            Field::IconTheme => cycle(
+                &mut s.icon_theme,
+                &["Papirus-Dark", "Papirus", "Adwaita"],
+                delta,
+            ),
+            Field::CursorTheme => cycle(
+                &mut s.cursor_theme,
+                &[
+                    "catppuccin-mocha-dark-cursors",
+                    "Adwaita",
+                    "Bibata-Modern-Classic",
+                ],
+                delta,
+            ),
+            Field::FontName => cycle(
+                &mut s.font_name,
+                &["Inter 9", "Noto Sans 10", "JetBrains Mono 10"],
+                delta,
+            ),
+            Field::MouseSensitivity => {
+                s.mouse_sensitivity =
+                    (s.mouse_sensitivity as i16 + delta as i16).clamp(-100, 100) as i8
+            }
+            Field::NaturalScroll => s.natural_scroll = !s.natural_scroll,
+            Field::Volume => adjust_volume(delta),
+            Field::Mute => toggle_mute(),
+            Field::Brightness => adjust_brightness(delta),
+            Field::TextScale => {
+                s.text_scale = (s.text_scale as i16 + 5 * delta as i16).clamp(75, 200) as u8
+            }
+            Field::HighContrast => s.high_contrast = !s.high_contrast,
+            Field::LockTimeout => {
+                s.lock_timeout = (s.lock_timeout as i32 + 60 * delta as i32).clamp(0, 3600) as u16
+            }
+            _ => {}
+        }
+        self.status = format!(
+            "{}: {}",
+            row.label,
+            self.rows()
+                .get(self.selected)
+                .map(|r| r.value.clone())
+                .unwrap_or_default()
+        );
+    }
+
+    fn begin_edit(&mut self) {
+        let Some(row) = self.rows().get(self.selected).cloned() else {
+            return;
+        };
+        match row.field {
+            Field::Wallpaper => self.open_picker(),
+            Field::FontName => self.editing = Some(self.settings.font_name.clone()),
+            Field::Terminal => self.editing = Some(self.settings.terminal.clone()),
+            Field::FileManager => self.editing = Some(self.settings.file_manager.clone()),
+            Field::Launcher => self.editing = Some(self.settings.launcher.clone()),
+            Field::KeyboardLayout => self.editing = Some(self.settings.keyboard_layout.clone()),
+            Field::ActiveBorder => self.editing = Some(self.settings.active_border.clone()),
+            Field::InactiveBorder => self.editing = Some(self.settings.inactive_border.clone()),
+            Field::StartupApps => self.editing = Some(self.settings.startup_apps.join("; ")),
+            Field::NetworkManager => self.run_tool("nmtui"),
+            Field::BluetoothCtl => self.run_tool("bluetoothctl"),
+            Field::PrinterStatus => self.run_tool("lpstat"),
+            Field::TvMode => self.toggle_tv_mode(),
+            Field::Monitors => self.status = monitor_summary(),
+            _ => self.change_selected(1),
+        }
+    }
+
+    fn begin_text_edit(&mut self) {
+        let Some(row) = self.rows().get(self.selected).cloned() else {
+            return;
+        };
+        if matches!(row.field, Field::Wallpaper) {
+            self.editing = Some(self.settings.wallpaper.clone());
+        } else {
+            self.begin_edit();
+        }
+    }
+
+    fn commit_edit(&mut self) {
+        let Some(value) = self.editing.take() else {
+            return;
+        };
+        let value = value.trim().to_string();
+        let Some(row) = self.rows().get(self.selected).cloned() else {
+            return;
+        };
+        match row.field {
+            Field::Terminal => self.settings.terminal = value,
+            Field::FileManager => self.settings.file_manager = value,
+            Field::Launcher => self.settings.launcher = value,
+            Field::KeyboardLayout => self.settings.keyboard_layout = value,
+            Field::FontName => self.settings.font_name = value,
+            Field::Wallpaper => self.settings.wallpaper = value,
+            Field::ActiveBorder => self.settings.active_border = normalize_color(&value),
+            Field::InactiveBorder => self.settings.inactive_border = normalize_color(&value),
+            Field::StartupApps => {
+                self.settings.startup_apps = value
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            }
+            _ => {}
+        }
+        self.status = format!("{} saved in memory; press Ctrl+S to apply", row.label);
+    }
+
+    fn open_picker(&mut self) {
+        let items = wallpaper_files();
+        if items.is_empty() {
+            self.status =
+                "No images found in Pictures, Pictures/Wallpapers, or /usr/share/backgrounds"
+                    .into();
+            self.editing = Some(String::new());
+            return;
+        }
+        self.picker_index = items
+            .iter()
+            .position(|p| p.to_string_lossy() == self.settings.wallpaper)
+            .unwrap_or(0);
+        self.picker = Some(items);
+        self.in_picker = true;
+    }
+
+    fn save(&mut self) {
+        match save_settings(&self.settings) {
+            Ok(path) => match apply_settings(&self.settings) {
+                Ok(message) => self.status = format!("Saved {} · {}", path.display(), message),
+                Err(err) => self.status = format!("Saved settings; runtime apply issue: {err}"),
+            },
+            Err(err) => self.status = format!("Could not save settings: {err}"),
+        }
+    }
+
+    fn run_tool(&mut self, program: &str) {
+        let command = if program == "lpstat" {
+            "lpstat"
+        } else {
+            program
+        };
+        if !command_exists(command) {
+            self.status = format!("{command} is not installed");
+            return;
+        }
+        if let Err(err) = suspend_tui_run(command) {
+            self.status = format!("Could not run {command}: {err}");
+        } else {
+            self.status = format!("Returned from {command}");
+        }
+    }
+
+    fn toggle_tv_mode(&mut self) {
+        let data_home = env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".local/share"));
+        let shell_path = data_home.join("hyprshell/quickshell");
+        let shell_path = shell_path.to_string_lossy();
+        let result = Command::new("quickshell")
+            .args([
+                "--path",
+                shell_path.as_ref(),
+                "ipc",
+                "call",
+                "tvMode",
+                "toggle",
+            ])
+            .status();
+        self.status = match result {
+            Ok(status) if status.success() => "TV mode toggled".into(),
+            Ok(_) => "Could not toggle TV mode; is Quickshell running?".into(),
+            Err(_) => "Quickshell is not installed".into(),
+        };
+    }
+}
+
+fn main() -> io::Result<()> {
+    let mut settings = load_settings();
+    match env::args().nth(1).as_deref() {
+        Some("--help") | Some("-h") => {
+            println!("Hyprland Settings — Cinnamon-inspired Ratatui settings center\n\nUsage: hyprland-settings [--help]\n\nRun without arguments to open the TUI.");
+            return Ok(());
+        }
+        Some(arg) => {
+            eprintln!("Unknown option: {arg}\nTry --help");
+            std::process::exit(2);
+        }
+        None => {}
+    }
+    if settings.flavor.is_empty() {
+        settings.flavor = "Mocha".into();
+    }
+    let mut app = App::new(settings);
+    let mut terminal = init_terminal()?;
+    let result = run(&mut terminal, &mut app);
+    restore_terminal(&mut terminal)?;
+    result
+}
+
+fn init_terminal() -> io::Result<Tui> {
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    Terminal::new(CrosstermBackend::new(stdout))
+}
+
+fn restore_terminal(terminal: &mut Tui) -> io::Result<()> {
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()
+}
+
+fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
+    loop {
+        terminal.draw(|frame| draw(frame, app))?;
+        if let Event::Key(key) = event::read()? {
+            if app.in_picker {
+                handle_picker(key, app);
+                continue;
+            }
+            if app.editing.is_some() {
+                handle_edit(key, app);
+                continue;
+            }
+            if app.help {
+                if key.code == KeyCode::Esc
+                    || key.code == KeyCode::Char('?')
+                    || key.code == KeyCode::Char('q')
+                {
+                    app.help = false;
+                }
+                continue;
+            }
+            match key {
+                KeyEvent {
+                    code: KeyCode::Char('q'),
+                    ..
+                }
+                | KeyEvent {
+                    code: KeyCode::Esc, ..
+                } => break,
+                KeyEvent {
+                    code: KeyCode::Char('s'),
+                    modifiers,
+                    ..
+                } if modifiers.contains(KeyModifiers::CONTROL) => app.save(),
+                KeyEvent {
+                    code: KeyCode::Char('?'),
+                    ..
+                } => app.help = true,
+                KeyEvent {
+                    code: KeyCode::Tab, ..
+                } => {
+                    app.category = (app.category + 1) % CATEGORIES.len();
+                    app.selected = 0;
+                }
+                KeyEvent {
+                    code: KeyCode::BackTab,
+                    ..
+                } => {
+                    app.category = (app.category + CATEGORIES.len() - 1) % CATEGORIES.len();
+                    app.selected = 0;
+                }
+                KeyEvent {
+                    code: KeyCode::Up, ..
+                }
+                | KeyEvent {
+                    code: KeyCode::Char('k'),
+                    ..
+                } => app.selected = app.selected.saturating_sub(1),
+                KeyEvent {
+                    code: KeyCode::Down,
+                    ..
+                }
+                | KeyEvent {
+                    code: KeyCode::Char('j'),
+                    ..
+                } => app.selected = (app.selected + 1).min(app.rows().len().saturating_sub(1)),
+                KeyEvent {
+                    code: KeyCode::Left,
+                    ..
+                }
+                | KeyEvent {
+                    code: KeyCode::Char('h'),
+                    ..
+                } => app.change_selected(-1),
+                KeyEvent {
+                    code: KeyCode::Right,
+                    ..
+                }
+                | KeyEvent {
+                    code: KeyCode::Char('l'),
+                    ..
+                } => app.change_selected(1),
+                KeyEvent {
+                    code: KeyCode::Char('w'),
+                    ..
+                } => app.open_picker(),
+                KeyEvent {
+                    code: KeyCode::Char('e'),
+                    ..
+                } => app.begin_text_edit(),
+                KeyEvent {
+                    code: KeyCode::Enter,
+                    ..
+                } => app.begin_edit(),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn draw(frame: &mut Frame, app: &App) {
+    frame.render_widget(
+        Block::default().style(Style::default().bg(MOCHA.base)),
+        frame.area(),
+    );
+    let outer = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(0),
+            Constraint::Length(2),
+        ])
+        .split(frame.area());
+    let header = Paragraph::new(Line::from(vec![
+        Span::styled(
+            "   Hyprland Settings ",
+            Style::default()
+                .fg(MOCHA.mauve)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            "· system control center",
+            Style::default().fg(MOCHA.subtext),
+        ),
+    ]))
+    .block(
+        Block::default()
+            .borders(Borders::BOTTOM)
+            .border_style(Style::default().fg(MOCHA.surface))
+            .style(Style::default().bg(MOCHA.base)),
+    )
+    .alignment(Alignment::Left);
+    frame.render_widget(header, outer[0]);
+
+    let body = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(25), Constraint::Min(0)])
+        .split(outer[1]);
+    let items: Vec<ListItem> = CATEGORIES
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| {
+            let mark = if i == app.category { "› " } else { "  " };
+            ListItem::new(format!("{mark}{name}"))
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(app.category));
+    frame.render_stateful_widget(
+        List::new(items)
+            .block(
+                Block::default()
+                    .title(" CATEGORIES ")
+                    .borders(Borders::RIGHT)
+                    .border_style(Style::default().fg(MOCHA.surface))
+                    .style(Style::default().bg(MOCHA.mantle)),
+            )
+            .highlight_style(
+                Style::default()
+                    .fg(MOCHA.mauve)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .style(Style::default().fg(MOCHA.text)),
+        body[0],
+        &mut state,
+    );
+
+    draw_category(frame, body[1], app);
+    let footer = Paragraph::new(Text::from(vec![
+        Line::from(Span::styled(
+            &app.status,
+            Style::default().fg(MOCHA.subtext),
+        )),
+        Line::from(Span::styled(
+            " ↑/↓ navigate   ←/→ adjust   Enter edit   Ctrl+S save/apply   ? help   q quit",
+            Style::default().fg(MOCHA.mauve),
+        )),
+    ]))
+    .style(Style::default().bg(MOCHA.base));
+    frame.render_widget(footer, outer[2]);
+
+    if app.help {
+        draw_help(frame);
+    }
+    if app.in_picker {
+        draw_picker(frame, app);
+    }
+    if app.editing.is_some() {
+        draw_edit(frame, app);
+    }
+}
+
+fn draw_category(frame: &mut Frame, area: Rect, app: &App) {
+    let (title, description) = CATEGORIES[app.category];
+    let rows = app.rows();
+    let layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(4), Constraint::Min(0)])
+        .split(area);
+    let heading = Paragraph::new(Text::from(vec![
+        Line::from(Span::styled(
+            title,
+            Style::default().fg(MOCHA.text).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            description,
+            Style::default().fg(MOCHA.subtext),
+        )),
+    ]))
+    .block(
+        Block::default()
+            .borders(Borders::BOTTOM)
+            .border_style(Style::default().fg(MOCHA.surface))
+            .style(Style::default().bg(MOCHA.base)),
+    )
+    .wrap(Wrap { trim: true });
+    frame.render_widget(heading, layout[0]);
+
+    let items = rows
+        .iter()
+        .map(|row| {
+            ListItem::new(Text::from(vec![
+                Line::from(vec![
+                    Span::styled(
+                        row.label,
+                        Style::default()
+                            .fg(MOCHA.mauve)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw("    "),
+                    Span::styled(row.value.clone(), Style::default().fg(MOCHA.green)),
+                ]),
+                Line::from(Span::styled(row.help, Style::default().fg(MOCHA.subtext))),
+            ]))
+        })
+        .collect::<Vec<_>>();
+    let mut state = ListState::default();
+    if !rows.is_empty() {
+        state.select(Some(app.selected.min(rows.len() - 1)));
+    }
+    let list = List::new(items)
+        .block(Block::default().style(Style::default().bg(MOCHA.base)))
+        .highlight_symbol("▌ ")
+        .highlight_style(Style::default().bg(Color::Rgb(38, 38, 58)));
+    frame.render_stateful_widget(list, layout[1], &mut state);
+}
+
+fn draw_help(frame: &mut Frame) {
+    let area = centered(frame.area(), 72, 17);
+    frame.render_widget(Clear, area);
+    let text = [
+        "Keyboard guide",
+        "",
+        "↑ / ↓ or j / k   Move through categories and settings",
+        "← / → or h / l   Change a value",
+        "Enter             Edit text, open a picker, or activate a tool",
+        "w                 Choose a wallpaper",
+        "e                 Enter a path or command",
+        "Ctrl+S            Save preferences and apply supported settings",
+        "Tab / Shift+Tab   Change category",
+        "? / Esc           Close this guide",
+        "q / Esc           Quit",
+        "",
+        "Files written under ~/.config/hypr and ~/.config/hyprland-settings.",
+        "System controls use installed Arch tools such as wpctl, nmcli, and bluetoothctl.",
+        "",
+        "Press ? or Esc to return.",
+    ];
+    let panel = Paragraph::new(text.join("\n"))
+        .block(
+            Block::default()
+                .title(" HELP ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(MOCHA.mauve))
+                .style(Style::default().bg(MOCHA.mantle)),
+        )
+        .style(Style::default().fg(MOCHA.text))
+        .wrap(Wrap { trim: true });
+    frame.render_widget(panel, area);
+}
+
+fn draw_picker(frame: &mut Frame, app: &App) {
+    let area = centered(frame.area(), 92, 24);
+    frame.render_widget(Clear, area);
+    let files = app.picker.as_deref().unwrap_or_default();
+    let items = files
+        .iter()
+        .map(|p| {
+            ListItem::new(
+                p.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut state = ListState::default();
+    if !files.is_empty() {
+        state.select(Some(app.picker_index));
+    }
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .title(" WALLPAPER · Enter select · Esc cancel ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(MOCHA.mauve))
+                .style(Style::default().bg(MOCHA.mantle)),
+        )
+        .highlight_style(Style::default().bg(MOCHA.surface).fg(MOCHA.green));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_edit(frame: &mut Frame, app: &App) {
+    let area = centered(frame.area(), 84, 7);
+    frame.render_widget(Clear, area);
+    let prompt = app.editing.as_deref().unwrap_or_default();
+    let panel = Paragraph::new(format!(
+        "{}\n\n{}▏",
+        app.rows()
+            .get(app.selected)
+            .map(|r| r.help)
+            .unwrap_or("Enter a value"),
+        prompt
+    ))
+    .block(
+        Block::default()
+            .title(" EDIT · Enter save · Esc cancel ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(MOCHA.mauve))
+            .style(Style::default().bg(MOCHA.mantle)),
+    )
+    .style(Style::default().fg(MOCHA.text))
+    .wrap(Wrap { trim: true });
+    frame.render_widget(panel, area);
+}
+
+fn handle_edit(key: KeyEvent, app: &mut App) {
+    match key.code {
+        KeyCode::Esc => app.editing = None,
+        KeyCode::Enter => app.commit_edit(),
+        KeyCode::Backspace => {
+            if let Some(v) = app.editing.as_mut() {
+                v.pop();
+            }
+        }
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            if let Some(v) = app.editing.as_mut() {
+                v.push(c);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_picker(key: KeyEvent, app: &mut App) {
+    let len = app.picker.as_ref().map_or(0, Vec::len);
+    match key.code {
+        KeyCode::Esc => {
+            app.in_picker = false;
+            app.picker = None;
+        }
+        KeyCode::Up | KeyCode::Char('k') => app.picker_index = app.picker_index.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.picker_index = (app.picker_index + 1).min(len.saturating_sub(1))
+        }
+        KeyCode::Enter if len > 0 => {
+            if let Some(path) = app.picker.as_ref().and_then(|v| v.get(app.picker_index)) {
+                app.settings.wallpaper = path.to_string_lossy().into_owned();
+            }
+            app.in_picker = false;
+            app.picker = None;
+            app.status = "Wallpaper selected; press Ctrl+S to save and apply".into();
+        }
+        _ => {}
+    }
+}
+
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width.saturating_sub(2));
+    let height = height.min(area.height.saturating_sub(2));
+    Rect {
+        x: area.x + (area.width.saturating_sub(width)) / 2,
+        y: area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    }
+}
+
+fn load_settings() -> Settings {
+    let path = settings_path();
+    fs::read(path)
+        .ok()
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(settings: &Settings) -> io::Result<PathBuf> {
+    let path = settings_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
+    atomic_write(&path, &json)?;
+    Ok(path)
+}
+
+fn settings_path() -> PathBuf {
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"));
+    base.join("hyprland-settings/settings.json")
+}
+
+fn hypr_dir() -> PathBuf {
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"));
+    base.join("hypr")
+}
+
+fn state_dir() -> PathBuf {
+    env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".local/state"))
+        .join("hyprland-settings/backups")
+}
+
+fn home_dir() -> PathBuf {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn apply_settings(s: &Settings) -> io::Result<String> {
+    let config_dir = hypr_dir();
+    fs::create_dir_all(&config_dir)?;
+    let module = generate_lua(s);
+    let module_path = config_dir.join("hyprland-settings.lua");
+    atomic_write_with_backup(&module_path, module.as_bytes())?;
+
+    let entry = config_dir.join("hyprland.lua");
+    if entry.is_file() {
+        let original = fs::read_to_string(&entry)?;
+        if !original.contains("require(\"hyprland-settings\")")
+            && !original.contains("require('hyprland-settings')")
+        {
+            backup_file(&entry)?;
+            let mut updated = original;
+            updated
+                .push_str("\n-- Managed by hyprland-settings.\nrequire(\"hyprland-settings\")\n");
+            atomic_write(&entry, updated.as_bytes())?;
+        }
+    } else {
+        atomic_write(&entry, b"-- Hyprland Lua entrypoint managed by hyprland-settings.\nrequire(\"hyprland-settings\")\n")?;
+    }
+
+    let idle_path = config_dir.join("hypridle.conf");
+    atomic_write_with_backup(&idle_path, generate_hypridle(s).as_bytes())?;
+    let _ = Command::new("pkill")
+        .args(["-x", "hypridle"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if command_exists("hypridle") {
+        let _ = Command::new("hypridle")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+
+    if !s.wallpaper.trim().is_empty() {
+        let path = s.wallpaper.trim();
+        let target = format!(", {path}, cover");
+        let paper = format!(
+            "wallpaper {{\n    monitor =\n    path = {}\n    fit_mode = cover\n}}\n",
+            escape_conf(path)
+        );
+        let paper_path = config_dir.join("hyprpaper.conf");
+        atomic_write_with_backup(&paper_path, paper.as_bytes())?;
+        let _ = Command::new("hyprctl")
+            .args(["hyprpaper", "wallpaper", target.as_str()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    apply_gsettings(s);
+    let _ = Command::new("hyprctl")
+        .arg("reload")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    Ok("Lua settings written; Hyprland reload requested".into())
+}
+
+fn generate_hypridle(s: &Settings) -> String {
+    let mut config = String::from("general {\n    lock_cmd = pidof hyprlock || hyprlock\n    before_sleep_cmd = loginctl lock-session\n    after_sleep_cmd = hyprctl dispatch dpms on\n}\n\n");
+    if s.lock_timeout > 0 {
+        config.push_str(&format!(
+            "listener {{\n    timeout = {}\n    on-timeout = loginctl lock-session\n}}\n\n",
+            s.lock_timeout
+        ));
+        config.push_str(&format!("listener {{\n    timeout = {}\n    on-timeout = hyprctl dispatch dpms off\n    on-resume = hyprctl dispatch dpms on\n}}\n", s.lock_timeout.saturating_add(300)));
+    }
+    config
+}
+
+fn generate_lua(s: &Settings) -> String {
+    let gtk_theme = s.gtk_theme.replace('\\', "\\\\").replace('"', "\\\"");
+    let icon_theme = s.icon_theme.replace('\\', "\\\\").replace('"', "\\\"");
+    let cursor = s.cursor_theme.replace('\\', "\\\\").replace('"', "\\\"");
+    let layout = match s.layout.as_str() {
+        "master" => "master",
+        "scrolling" => "scrolling",
+        _ => "dwindle",
+    };
+    let mut lua = format!(
+        r#"-- Generated by hyprland-settings. Changes will be replaced on save.
+hl.config({{
+  general = {{ gaps_in = {}, gaps_out = {}, border_size = {}, layout = "{}",
+    col = {{ active_border = "rgba({}ee)", inactive_border = "rgba({}aa)" }} }},
+  decoration = {{ rounding = {}, blur = {{ enabled = {} }} }},
+  animations = {{ enabled = {} }},
+  input = {{ kb_layout = "{}", sensitivity = {:.2}, touchpad = {{ natural_scroll = {} }} }},
+  misc = {{ disable_hyprland_logo = true }},
+}})
+
+hl.env("GTK_THEME", "{}")
+hl.env("XCURSOR_THEME", "{}")
+
+hl.on("hyprland.start", function()
+  hl.exec_cmd("gsettings set org.gnome.desktop.interface gtk-theme '{}'")
+  hl.exec_cmd("gsettings set org.gnome.desktop.interface icon-theme '{}'")
+  hl.exec_cmd("gsettings set org.gnome.desktop.interface cursor-theme '{}'")
+  hl.exec_cmd("gsettings set org.gnome.desktop.interface text-scaling-factor {:.2}")
+  hl.exec_cmd("gsettings set org.gnome.desktop.interface high-contrast '{}'")
+"#,
+        s.inner_gaps,
+        s.outer_gaps,
+        s.border_size,
+        layout,
+        normalize_color(&s.active_border),
+        normalize_color(&s.inactive_border),
+        s.rounding,
+        lua_bool(s.blur),
+        lua_bool(s.animations),
+        lua_escape(&s.keyboard_layout),
+        s.mouse_sensitivity as f32 / 100.0,
+        lua_bool(s.natural_scroll),
+        gtk_theme,
+        icon_theme,
+        cursor,
+        gtk_theme,
+        cursor,
+        s.text_scale as f32 / 100.0,
+        lua_bool(s.high_contrast)
+    );
+    lua.push_str(&format!(
+        "hl.bind(\"SUPER + RETURN\", hl.dsp.exec_cmd(\"{}\"))\n",
+        lua_escape(&s.terminal)
+    ));
+    lua.push_str(&format!(
+        "hl.bind(\"SUPER + SPACE\", hl.dsp.exec_cmd(\"{}\"))\n",
+        lua_escape(&s.launcher)
+    ));
+    lua.push_str(&format!(
+        "hl.bind(\"SUPER + E\", hl.dsp.exec_cmd(\"{}\"))\n",
+        lua_escape(&s.file_manager)
+    ));
+    if !s.wallpaper.is_empty() {
+        let path = s.wallpaper.trim();
+        let command = format!(
+            "hyprctl hyprpaper wallpaper {}",
+            shell_quote(&format!(", {path}, cover"))
+        );
+        lua.push_str(&format!("  hl.exec_cmd(\"{}\")\n", lua_escape(&command)));
+    }
+    for app in &s.startup_apps {
+        if !app.trim().is_empty() && !app.chars().any(|c| matches!(c, '\n' | '\r')) {
+            lua.push_str(&format!("  hl.exec_cmd(\"{}\")\n", lua_escape(app)));
+        }
+    }
+    lua.push_str("end)\n");
+    lua
+}
+
+fn apply_gsettings(s: &Settings) {
+    let settings = [
+        (
+            "org.gnome.desktop.interface",
+            "gtk-theme",
+            s.gtk_theme.as_str(),
+        ),
+        (
+            "org.gnome.desktop.interface",
+            "icon-theme",
+            s.icon_theme.as_str(),
+        ),
+        (
+            "org.gnome.desktop.interface",
+            "cursor-theme",
+            s.cursor_theme.as_str(),
+        ),
+        (
+            "org.gnome.desktop.interface",
+            "font-name",
+            s.font_name.as_str(),
+        ),
+    ];
+    for (schema, key, value) in settings {
+        let _ = Command::new("gsettings")
+            .args(["set", schema, key, value])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = Command::new("gsettings")
+        .args([
+            "set",
+            "org.gnome.desktop.interface",
+            "text-scaling-factor",
+            &format!("{:.2}", s.text_scale as f32 / 100.0),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = Command::new("gsettings")
+        .args([
+            "set",
+            "org.gnome.desktop.interface",
+            "high-contrast",
+            if s.high_contrast { "true" } else { "false" },
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension("hyprland-settings.tmp");
+    fs::write(&tmp, contents)?;
+    fs::rename(tmp, path)
+}
+
+fn atomic_write_with_backup(path: &Path, contents: &[u8]) -> io::Result<()> {
+    if path.is_file() && fs::read(path)? != contents {
+        backup_file(path)?;
+    }
+    atomic_write(path, contents)
+}
+
+fn backup_file(path: &Path) -> io::Result<()> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let dest = state_dir().join(format!(
+        "{stamp}-{}",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    fs::create_dir_all(dest.parent().unwrap())?;
+    fs::copy(path, dest)?;
+    Ok(())
+}
+
+fn wallpaper_files() -> Vec<PathBuf> {
+    let mut roots = vec![
+        home_dir().join("Pictures"),
+        home_dir().join("Pictures/Wallpapers"),
+        PathBuf::from("/usr/share/backgrounds"),
+    ];
+    roots.sort();
+    roots.dedup();
+    let mut out = Vec::new();
+    for root in roots {
+        collect_images(&root, 0, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn collect_images(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    if depth > 3 || out.len() >= 1000 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_images(&path, depth + 1, out);
+        } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "avif" | "bmp"
+            )
+        }) {
+            out.push(path);
+        }
+    }
+}
+
+fn monitor_summary() -> String {
+    let output = Command::new("hyprctl").args(["-j", "monitors"]).output();
+    let Ok(output) = output else {
+        return "Hyprland is not running".into();
+    };
+    if !output.status.success() {
+        return "Hyprland is not running".into();
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+        return "Could not read monitor list".into();
+    };
+    let Some(monitors) = value.as_array() else {
+        return "No monitors found".into();
+    };
+    let names = monitors
+        .iter()
+        .map(|m| {
+            let name = m.get("name").and_then(|x| x.as_str()).unwrap_or("?");
+            let width = m.get("width").and_then(|x| x.as_i64()).unwrap_or(0);
+            let height = m.get("height").and_then(|x| x.as_i64()).unwrap_or(0);
+            let hz = m.get("refreshRate").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            format!("{name} · {width}×{height} @ {hz:.0}Hz")
+        })
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        "No connected monitors".into()
+    } else {
+        names.join("  |  ")
+    }
+}
+
+fn brightness_summary() -> String {
+    let current = read_command("brightnessctl", &["g"], "brightnessctl unavailable");
+    let max = read_command("brightnessctl", &["m"], "");
+    if let (Ok(current), Ok(max)) = (current.parse::<u64>(), max.parse::<u64>()) {
+        if max > 0 {
+            return format!("{}%", current.saturating_mul(100) / max);
+        }
+    }
+    current
+}
+
+fn read_command(command: &str, args: &[&str], fallback: &str) -> String {
+    let Ok(out) = Command::new(command).args(args).output() else {
+        return fallback.into();
+    };
+    if !out.status.success() {
+        return fallback.into();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .replace('\n', " · ")
+}
+
+fn command_exists(name: &str) -> bool {
+    env::var_os("PATH")
+        .unwrap_or_default()
+        .to_string_lossy()
+        .split(':')
+        .any(|p| Path::new(p).join(name).is_file())
+}
+
+fn adjust_volume(delta: i8) {
+    let arg = if delta > 0 { "5%+" } else { "5%-" };
+    let _ = Command::new("wpctl")
+        .args(["set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", arg])
+        .status();
+}
+
+fn toggle_mute() {
+    let _ = Command::new("wpctl")
+        .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+        .status();
+}
+
+fn adjust_brightness(delta: i8) {
+    let arg = if delta > 0 { "5%+" } else { "5%-" };
+    let _ = Command::new("brightnessctl")
+        .args(["-e4", "-n2", "set", arg])
+        .status();
+}
+
+fn suspend_tui_run(command: &str) -> io::Result<()> {
+    disable_raw_mode()?;
+    execute!(io::stdout(), LeaveAlternateScreen)?;
+    let status = Command::new(command)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status();
+    enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    status.map(|_| ())
+}
+
+fn on_off(value: bool) -> String {
+    if value {
+        "On".into()
+    } else {
+        "Off".into()
+    }
+}
+
+fn cycle(value: &mut String, options: &[&str], delta: i8) {
+    let current = options.iter().position(|v| *v == value).unwrap_or(0) as i32;
+    let len = options.len() as i32;
+    *value = options[(current + delta as i32).rem_euclid(len) as usize].to_string();
+}
+
+fn cycle_color(value: &mut String, delta: i8) {
+    let palette = ["cba6f7", "89b4fa", "f38ba8", "a6e3a1", "f9e2af", "94e2d5"];
+    cycle(value, &palette, delta);
+}
+
+fn normalize_color(value: &str) -> String {
+    let clean = value.trim().trim_start_matches('#');
+    if clean.len() == 6 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        clean.to_ascii_lowercase()
+    } else {
+        "cba6f7".into()
+    }
+}
+
+fn lua_bool(value: bool) -> &'static str {
+    if value {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+fn lua_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "")
+        .replace('\r', "")
+}
+
+fn escape_conf(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\n', "")
+        .replace('\r', "")
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}

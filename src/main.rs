@@ -395,7 +395,7 @@ impl App {
                     rows.push(row(
                         &format!("{title} scale"),
                         format!("{:.2}", monitor.profile.scale),
-                        "←/→ changes scale by 0.25; applies immediately",
+                        "←/→ cycles scales supported by this resolution",
                         Field::MonitorScale(index),
                     ));
                 }
@@ -702,11 +702,23 @@ impl App {
     }
 
     fn change_monitor_scale(&mut self, index: usize, delta: i8) {
-        let Some(monitor) = self.monitors.get_mut(index) else {
+        let Some(monitor) = self.monitors.get(index) else {
             return;
         };
-        monitor.profile.scale =
-            (monitor.profile.scale + 0.25 * delta.signum() as f64).clamp(0.5, 3.0);
+        let current = monitor.profile.scale;
+        let (width, height) = mode_dimensions(&monitor.profile.mode);
+        let mut scales = supported_scales(width, height);
+        if !scales.iter().any(|scale| (scale - current).abs() < 0.001) {
+            scales.push(current);
+            scales.sort_by(f64::total_cmp);
+        }
+        let current_index = scales
+            .iter()
+            .position(|scale| (scale - current).abs() < 0.001)
+            .unwrap_or(0);
+        let next = (current_index as isize + delta.signum() as isize)
+            .rem_euclid(scales.len() as isize) as usize;
+        self.monitors[index].profile.scale = scales[next];
         let mut order = (0..self.monitors.len()).collect::<Vec<_>>();
         order.sort_by_key(|i| self.monitors[*i].profile.x);
         self.reflow_monitors(&order);
@@ -1882,6 +1894,27 @@ fn mode_dimensions(mode: &str) -> (u32, u32) {
         width.parse().unwrap_or_default(),
         height.parse().unwrap_or_default(),
     )
+}
+
+fn supported_scales(width: u32, height: u32) -> Vec<f64> {
+    let candidates = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
+    if width == 0 || height == 0 {
+        return candidates.to_vec();
+    }
+    let scales = candidates
+        .into_iter()
+        .filter(|scale| {
+            let logical_width = width as f64 / scale;
+            let logical_height = height as f64 / scale;
+            (logical_width - logical_width.round()).abs() < 0.001
+                && (logical_height - logical_height.round()).abs() < 0.001
+        })
+        .collect::<Vec<_>>();
+    if scales.is_empty() {
+        vec![1.0]
+    } else {
+        scales
+    }
 }
 
 fn monitor_title(monitor: &MonitorInfo) -> String {

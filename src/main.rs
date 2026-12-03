@@ -612,7 +612,7 @@ impl App {
                 for (i, profile) in self.network.profiles.iter().enumerate() {
                     rows.push(row(&profile.name, format!("{} · {} · autoconnect {}", profile.kind, profile.device, on_off(profile.autoconnect == true)), "Enter activates/deactivates; e renames; a toggles autoconnect; Delete removes", Field::NetworkProfile(i)));
                 }
-                rows.push(row("Import VPN profile", "OpenVPN / NetworkManager profile".into(), "Enter the path to a VPN config file; NetworkManager VPN plugins may be required", Field::VpnImport));
+                rows.push(row("Import VPN profile", "OpenVPN or WireGuard config".into(), "Enter an .ovpn file or a wg-quick .conf file; NetworkManager imports it as a saved connection", Field::VpnImport));
                 rows
             }
             11 => {
@@ -1178,16 +1178,35 @@ impl App {
     }
 
     fn import_vpn(&mut self, path: &str) {
+        if path.is_empty() {
+            self.status = "Choose an OpenVPN .ovpn or WireGuard .conf file".into();
+            return;
+        }
+        let config = match fs::read_to_string(path) {
+            Ok(config) => config,
+            Err(error) => {
+                self.status = format!("Could not read VPN config: {error}");
+                return;
+            }
+        };
+        let is_wireguard = config
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case("[Interface]"))
+            && config
+                .lines()
+                .any(|line| line.trim().eq_ignore_ascii_case("[Peer]"));
+        let vpn_type = if is_wireguard { "wireguard" } else { "openvpn" };
         match Command::new("nmcli")
-            .args(["connection", "import", "type", "openvpn", "file", path])
+            .args(["connection", "import", "type", vpn_type, "file", path])
             .output()
         {
             Ok(out) if out.status.success() => {
-                self.status = String::from_utf8_lossy(&out.stdout).trim().into()
+                self.status = format!("{}", String::from_utf8_lossy(&out.stdout).trim())
             }
             Ok(out) => {
                 self.status = format!(
-                    "VPN import failed: {}",
+                    "{} import failed: {}",
+                    if is_wireguard { "WireGuard" } else { "OpenVPN" },
                     String::from_utf8_lossy(&out.stderr).trim()
                 )
             }

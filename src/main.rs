@@ -158,6 +158,7 @@ enum Field {
     PrinterStatus,
     Monitors,
     TvMode,
+    Info,
 }
 
 #[derive(Clone)]
@@ -307,7 +308,7 @@ impl App {
                     "Workspace model",
                     "Hyprland dynamic workspaces".into(),
                     "Hyprland creates workspaces as you use them; use Super+number to switch",
-                    Field::Monitors,
+                    Field::Info,
                 ),
                 row(
                     "Inner gaps",
@@ -437,7 +438,7 @@ impl App {
                         "NetworkManager unavailable",
                     ),
                     "Read-only NetworkManager device state",
-                    Field::Monitors,
+                    Field::Info,
                 ),
             ],
             11 => vec![row(
@@ -591,6 +592,7 @@ impl App {
             Field::PrinterStatus => self.run_tool("lpstat"),
             Field::TvMode => self.toggle_tv_mode(),
             Field::Monitors => self.status = monitor_summary(),
+            Field::Info => self.status = row.value,
             _ => self.change_selected(1),
         }
     }
@@ -1177,7 +1179,8 @@ fn home_dir() -> PathBuf {
 fn apply_settings(s: &Settings) -> io::Result<String> {
     let config_dir = hypr_dir();
     fs::create_dir_all(&config_dir)?;
-    let module = generate_lua(s);
+    let missing_binds = update_preferred_app_binds(&config_dir.join("soltros.lua"), s)?;
+    let module = generate_lua(s, missing_binds);
     let module_path = config_dir.join("hyprland-settings.lua");
     atomic_write_with_backup(&module_path, module.as_bytes())?;
 
@@ -1249,7 +1252,52 @@ fn generate_hypridle(s: &Settings) -> String {
     config
 }
 
-fn generate_lua(s: &Settings) -> String {
+fn update_preferred_app_binds(path: &Path, s: &Settings) -> io::Result<[bool; 3]> {
+    if !path.is_file() {
+        return Ok([true; 3]);
+    }
+    let original = fs::read_to_string(path)?;
+    let mut changed = false;
+    let mut missing = [true; 3];
+    let specs = [
+        ("RETURN", s.terminal.as_str()),
+        ("SPACE", s.launcher.as_str()),
+        ("E", s.file_manager.as_str()),
+    ];
+    let mut lines = Vec::new();
+    for line in original.lines() {
+        let trimmed = line.trim_start();
+        let mut updated = false;
+        for (index, (key, command)) in specs.iter().enumerate() {
+            let prefix = format!("hl.bind(mod .. \" + {key}\"");
+            if trimmed.starts_with(&prefix) {
+                let indent = &line[..line.len() - trimmed.len()];
+                lines.push(format!(
+                    "{indent}hl.bind(mod .. \" + {key}\", hl.dsp.exec_cmd(\"{}\"))",
+                    lua_escape(command)
+                ));
+                missing[index] = false;
+                updated = true;
+                changed = true;
+                break;
+            }
+        }
+        if !updated {
+            lines.push(line.to_string());
+        }
+    }
+    if changed {
+        backup_file(path)?;
+        let mut content = lines.join("\n");
+        if original.ends_with('\n') {
+            content.push('\n');
+        }
+        atomic_write(path, content.as_bytes())?;
+    }
+    Ok(missing)
+}
+
+fn generate_lua(s: &Settings, missing_binds: [bool; 3]) -> String {
     let gtk_theme = s.gtk_theme.replace('\\', "\\\\").replace('"', "\\\"");
     let icon_theme = s.icon_theme.replace('\\', "\\\\").replace('"', "\\\"");
     let cursor = s.cursor_theme.replace('\\', "\\\\").replace('"', "\\\"");
@@ -1299,18 +1347,18 @@ hl.on("hyprland.start", function()
         s.text_scale as f32 / 100.0,
         lua_bool(s.high_contrast)
     );
-    lua.push_str(&format!(
-        "hl.bind(\"SUPER + RETURN\", hl.dsp.exec_cmd(\"{}\"))\n",
-        lua_escape(&s.terminal)
-    ));
-    lua.push_str(&format!(
-        "hl.bind(\"SUPER + SPACE\", hl.dsp.exec_cmd(\"{}\"))\n",
-        lua_escape(&s.launcher)
-    ));
-    lua.push_str(&format!(
-        "hl.bind(\"SUPER + E\", hl.dsp.exec_cmd(\"{}\"))\n",
-        lua_escape(&s.file_manager)
-    ));
+    for (needed, key, command) in [
+        (missing_binds[0], "RETURN", s.terminal.as_str()),
+        (missing_binds[1], "SPACE", s.launcher.as_str()),
+        (missing_binds[2], "E", s.file_manager.as_str()),
+    ] {
+        if needed {
+            lua.push_str(&format!(
+                "hl.bind(\"SUPER + {key}\", hl.dsp.exec_cmd(\"{}\"))\n",
+                lua_escape(command)
+            ));
+        }
+    }
     if !s.wallpaper.is_empty() {
         let path = s.wallpaper.trim();
         let command = format!(

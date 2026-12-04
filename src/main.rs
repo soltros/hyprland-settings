@@ -1480,21 +1480,52 @@ impl App {
 
 fn main() -> io::Result<()> {
     let mut settings = load_settings();
-    match env::args().nth(1).as_deref() {
-        Some("--help") | Some("-h") => {
-            println!("Hyprland Settings — Cinnamon-inspired Ratatui settings center\n\nUsage: hyprland-settings [--help]\n\nRun without arguments to open the TUI.");
-            return Ok(());
+    let mut initial_category = 0;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!("Hyprland Settings — Cinnamon-inspired Ratatui settings center\n\nUsage: hyprland-settings [--section SECTION]\n\nSections: appearance, windows, workspaces, displays, keyboard, mouse, sound, power, preferred-apps, startup-apps, network, bluetooth, printers, accessibility, privacy");
+                return Ok(());
+            }
+            "--section" => {
+                let Some(section) = args.next() else {
+                    eprintln!("--section requires a section name\nTry --help");
+                    std::process::exit(2);
+                };
+                initial_category = match section.to_ascii_lowercase().as_str() {
+                    "appearance" => 0,
+                    "windows" => 1,
+                    "workspaces" => 2,
+                    "displays" => 3,
+                    "keyboard" => 4,
+                    "mouse" | "mouse-touchpad" => 5,
+                    "sound" => 6,
+                    "power" => 7,
+                    "preferred-apps" => 8,
+                    "startup-apps" => 9,
+                    "network" => 10,
+                    "bluetooth" => 11,
+                    "printers" => 12,
+                    "accessibility" => 13,
+                    "privacy" => 14,
+                    _ => {
+                        eprintln!("Unknown section: {section}\nTry --help");
+                        std::process::exit(2);
+                    }
+                };
+            }
+            _ => {
+                eprintln!("Unknown option: {arg}\nTry --help");
+                std::process::exit(2);
+            }
         }
-        Some(arg) => {
-            eprintln!("Unknown option: {arg}\nTry --help");
-            std::process::exit(2);
-        }
-        None => {}
     }
     if settings.flavor.is_empty() {
         settings.flavor = "Mocha".into();
     }
     let mut app = App::new(settings);
+    app.category = initial_category;
     let mut terminal = init_terminal()?;
     let result = run(&mut terminal, &mut app);
     restore_terminal(&mut terminal)?;

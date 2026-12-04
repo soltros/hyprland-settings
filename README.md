@@ -10,6 +10,8 @@ The app includes controls for Dwindle, Master, Scrolling, and Monocle window lay
 hyprland-settings
 ```
 
+To start directly in a section, use `hyprland-settings --section network` or `hyprland-settings --section bluetooth`. The Quickshell bar uses these options for its network and Bluetooth indicators.
+
 Use arrow keys to navigate. Left and right change values; Enter edits text or performs the selected network/device action; `w` opens the wallpaper picker; `Ctrl+S` writes preferences and applies supported changes; `?` opens help. In Network, select **Refresh network list** to rescan and refresh state. Press `e` on a saved profile to rename it, `a` to toggle autoconnect, and Delete to remove it. Enter on **Import VPN profile** prompts for an OpenVPN `.ovpn` or WireGuard `wg-quick` `.conf` path; the app detects the format and imports it into NetworkManager. In Bluetooth, select **Scan for devices**, then Enter to pair or connect, `t` to trust, and Delete to forget a device. Pairing opens an in-app prompt where you can approve/reject confirmation codes or enter a PIN; Esc cancels pairing.
 
 In **Displays**, left and right immediately move an output in the desktop arrangement, cycle its supported resolution/refresh modes, or adjust its scale. `Ctrl+S` saves monitor profiles and writes persistent `hl.monitor(...)` rules for future logins.

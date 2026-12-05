@@ -282,6 +282,12 @@ const WIDGET_OPTIONS: &[SettingOption] = &[
     SettingOption::toggle("uptime", "System uptime", false),
     SettingOption::toggle("disk", "Root disk usage", false),
     SettingOption::toggle("brightness", "Screen brightness", false),
+    SettingOption::toggle("power_profile", "Power profile", false),
+    SettingOption::toggle("microphone", "Microphone", false),
+    SettingOption::toggle("vpn", "VPN", false),
+    SettingOption::toggle("keyboard", "Keyboard layout", false),
+    SettingOption::toggle("notifications", "Notification history", false),
+    SettingOption::toggle("idle_inhibitor", "Idle inhibitor", false),
 ];
 
 const TOUCHPAD_OPTIONS: &[SettingOption] = &[
@@ -963,6 +969,12 @@ impl App {
                     "uptime" => "Shows time since boot · Enter toggles · Ctrl+S applies",
                     "disk" => "Shows root filesystem usage · Enter toggles · Ctrl+S applies",
                     "brightness" => "Shows screen brightness and supports scrolling · Enter toggles",
+                    "power_profile" => "Shows the current power profile · click opens Power settings",
+                    "microphone" => "Shows the default microphone state · click toggles mute",
+                    "vpn" => "Shows NetworkManager VPN and WireGuard status · click opens Network",
+                    "keyboard" => "Shows the current keyboard layout · click cycles layouts",
+                    "notifications" => "Shows unread notifications · click opens recent history",
+                    "idle_inhibitor" => "Temporarily prevents automatic idle actions · click chooses a duration",
                     _ => "Enter or ←/→ toggles · Ctrl+S applies",
                 };
                 item
@@ -3130,6 +3142,12 @@ fn default_panel() -> [Vec<String>; 3] {
             "uptime",
             "disk",
             "brightness",
+            "power_profile",
+            "microphone",
+            "vpn",
+            "keyboard",
+            "notifications",
+            "idle_inhibitor",
         ][..],
     ]
     .map(|zone| zone.iter().map(|widget| (*widget).into()).collect())

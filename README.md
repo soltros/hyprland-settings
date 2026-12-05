@@ -47,7 +47,7 @@ Each section uses its installed backend. Network needs NetworkManager and OpenVP
 
 - **Quickshell** controls 12- or 24-hour time, date and seconds visibility, Do Not Disturb, notification duration and target display, and TV mode. TV mode can switch the display setup and launch Steam Big Picture. It can also be disabled independently of its bar button.
 - **Quickshell Widgets** enables or disables workspaces, active window title, clock, TV mode, media, tray, network, Bluetooth, CPU and memory, battery, and volume. Optional uptime, root disk use, and screen brightness widgets start disabled. Scroll on the brightness widget to adjust it.
-- **Panel** moves widgets between the left, center, and right zones with **← / →**. Use **u** and **d** to reorder within a zone. Set each display's bar position or hide it, adjust bar scale independently of display scale, set opacity and widget spacing, and round the top and bottom edges independently. **Ctrl+S** applies changes to the running Mocha bar.
+- **Panel** moves widgets between the left, center, and right zones with **← / →**. Use **u** and **d** to reorder within a zone. Set each display's bar to Top, Bottom, Left, Right, or Hidden. Side panels stack the same three widget zones in a compact vertical dock. You can also adjust bar scale independently of display scale, set opacity and widget spacing, and round the top and bottom edges independently. **Ctrl+S** applies changes to the running Mocha bar.
 
 ### Optional Quickshell widgets
 

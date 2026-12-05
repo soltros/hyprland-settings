@@ -1208,7 +1208,7 @@ impl App {
             rows.push(row(
                 &format!("{name} bar position"),
                 s.bars.get(name).cloned().unwrap_or_else(|| "Top".into()),
-                "Choose Top, Bottom, or Hidden",
+                "Choose Top, Bottom, Left, Right, or Hidden",
                 Field::BarPlacement(index),
             ));
             rows.push(row(
@@ -1328,7 +1328,7 @@ impl App {
                 s.bars
                     .entry(self.monitors[index].profile.name.clone())
                     .or_insert_with(|| "Top".into()),
-                &["Top", "Bottom", "Hidden"],
+                &["Top", "Bottom", "Left", "Right", "Hidden"],
                 delta,
             ),
             Field::NotificationOutput => {

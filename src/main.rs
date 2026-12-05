@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{self, Read, Stdout, Write},
     path::{Path, PathBuf},
@@ -92,6 +93,7 @@ struct Settings {
     high_contrast: bool,
     lock_timeout: u16,
     monitors: Vec<MonitorProfile>,
+    bar_scales: BTreeMap<String, u8>,
 }
 
 impl Default for Settings {
@@ -123,6 +125,7 @@ impl Default for Settings {
             high_contrast: false,
             lock_timeout: 600,
             monitors: Vec::new(),
+            bar_scales: BTreeMap::new(),
         }
     }
 }
@@ -171,6 +174,7 @@ enum Field {
     MonitorPosition(usize),
     MonitorMode(usize),
     MonitorScale(usize),
+    BarScale(usize),
     TvMode,
     Info,
 }
@@ -489,6 +493,12 @@ impl App {
                         "←/→ cycles scales supported by this resolution",
                         Field::MonitorScale(index),
                     ));
+                    rows.push(row(
+                        &format!("{title} bar scale"),
+                        format!("{}%", s.bar_scales.get(&monitor.profile.name).copied().unwrap_or(100)),
+                        "Quickshell bar size · ←/→ adjusts by 5% · Ctrl+S applies",
+                        Field::BarScale(index),
+                    ));
                 }
                 rows.push(row(
                     "TV gaming mode",
@@ -800,6 +810,11 @@ impl App {
                 &["Inter 9", "Noto Sans 10", "JetBrains Mono 10"],
                 delta,
             ),
+            Field::BarScale(index) => {
+                let output = self.monitors[index].profile.name.clone();
+                let scale = s.bar_scales.entry(output).or_insert(100);
+                *scale = (i16::from(*scale) + 5 * i16::from(delta)).clamp(60, 150) as u8;
+            }
             Field::MouseSensitivity => {
                 s.mouse_sensitivity =
                     (s.mouse_sensitivity as i16 + delta as i16).clamp(-100, 100) as i8

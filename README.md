@@ -31,3 +31,5 @@ cargo build --release
 ## License
 
 GPL-3.0-only. See [LICENSE](LICENSE).
+
+In Displays, use **bar scale** to resize the Mocha Quickshell bar on a specific output in 5% steps. Press Ctrl+S to apply it. This requires the Mocha bar with per-output scale support. The adjacent **scale** control adjusts the whole display.

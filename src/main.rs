@@ -3412,9 +3412,9 @@ hl.on("hyprland.start", function()
         lua_bool(s.natural_scroll),
         lua_bool(!s.splash_quotes),
         gtk_theme,
-        icon_theme,
         cursor,
         gtk_theme,
+        icon_theme,
         cursor,
         s.text_scale as f32 / 100.0,
         lua_bool(s.high_contrast)

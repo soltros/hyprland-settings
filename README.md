@@ -30,6 +30,12 @@ Preferences live in `~/.config/hyprland-settings/settings.json`. Generated Hyprl
 
 Some settings require their usual system tools. The TUI reports when one is not installed. Network actions require NetworkManager (`nmcli`). OpenVPN import requires the NetworkManager OpenVPN plugin; WireGuard import uses NetworkManager's native WireGuard support. Bluetooth actions require BlueZ (`bluetoothctl`) and a running Bluetooth service. CUPS, PipeWire, and brightnessctl remain system services and packages; the application does not replace or reconfigure them wholesale.
 
+In **Profiles**, export the current app preferences to a new JSON file or import a profile from a trusted source. An export includes pending edits, shortcuts, startup commands, monitor preferences, and Quickshell preferences. An import loads preferences into the app for review. Press Ctrl+S to apply them. If connected display settings differ, the app previews the imported layout before saving. Desktop images, system settings, and credentials are managed separately.
+
+In **Quickshell**, **Bar corner radius** controls rounding on the bar background. Set it to 0 for square corners.
+
+In **Power**, pick a profile reported by Power Profiles Daemon (install `power-profiles-daemon` if the backend is missing). The battery-aware toggle is available when supported by the daemon. In **System**, edit the hostname, time zone, or automatic time synchronization with systemd. These controls apply after you confirm the individual action and authorize it with Polkit. The app uses the desktop authentication agent when available, with pkexec's terminal prompt as a fallback.
+
 ## Build
 
 ```sh

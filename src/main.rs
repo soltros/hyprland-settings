@@ -1,3 +1,4 @@
+mod system_settings;
 mod window_controls;
 
 use std::{
@@ -25,6 +26,7 @@ use ratatui::{
     Frame, Terminal,
 };
 use serde::{Deserialize, Serialize};
+use system_settings::{AdminChange, PowerState, SystemState};
 
 type Tui = Terminal<CrosstermBackend<Stdout>>;
 
@@ -50,6 +52,11 @@ const CATEGORIES: &[(&str, &str)] = &[
         "Search active bindings and manage custom shortcuts",
     ),
     ("Window Rules", "Choose how specific apps open"),
+    (
+        "Profiles",
+        "Export and import Hyprland Settings preferences",
+    ),
+    ("System", "Hostname, time zone, and time synchronization"),
 ];
 
 const MOCHA: Palette = Palette {
@@ -242,6 +249,15 @@ const SHELL_OPTIONS: &[SettingOption] = &[
         step: 1,
         unit: " px",
     },
+    SettingOption {
+        key: "bar_rounding",
+        label: "Bar corner radius",
+        default: 0,
+        min: 0,
+        max: 24,
+        step: 1,
+        unit: " px",
+    },
     SettingOption::toggle("workspaces", "Show workspaces", true),
     SettingOption::toggle("window", "Show active window title", true),
     SettingOption::toggle("tv_enabled", "Enable TV mode", true),
@@ -328,6 +344,13 @@ enum Field {
     ShortcutEdit(usize),
     WindowRule(usize),
     WindowRuleRefresh,
+    ExportProfile,
+    ImportProfile,
+    PowerProfile,
+    BatteryAware,
+    Hostname,
+    Timezone,
+    Ntp,
     Info,
 }
 
@@ -348,7 +371,7 @@ struct Row {
     field: Field,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct MonitorProfile {
     name: String,
@@ -463,6 +486,10 @@ struct App {
     live_binds: Vec<window_controls::LiveBind>,
     window_classes: Vec<String>,
     display_preview: Option<(std::time::Instant, Vec<MonitorInfo>)>,
+    preview_imported_displays: bool,
+    power_state: PowerState,
+    system_state: SystemState,
+    admin_change: Option<AdminChange>,
     monitors: Vec<MonitorInfo>,
     network: NetworkSnapshot,
     bluetooth: BluetoothSnapshot,
@@ -474,17 +501,7 @@ struct App {
 impl App {
     fn new(mut settings: Settings) -> Self {
         let mut monitors = read_monitors();
-        for monitor in &mut monitors {
-            if let Some(saved) = settings
-                .monitors
-                .iter()
-                .find(|profile| profile.name == monitor.profile.name)
-            {
-                monitor.profile = saved.clone();
-            } else {
-                settings.monitors.push(monitor.profile.clone());
-            }
-        }
+        load_monitor_profiles(&mut settings, &mut monitors);
         Self {
             settings,
             category: 0,
@@ -499,6 +516,10 @@ impl App {
             live_binds: Vec::new(),
             window_classes: Vec::new(),
             display_preview: None,
+            preview_imported_displays: false,
+            power_state: PowerState::default(),
+            system_state: SystemState::default(),
+            admin_change: None,
             monitors,
             network: read_network(),
             bluetooth: read_bluetooth(),
@@ -722,6 +743,8 @@ impl App {
                     "←/→ adjusts brightness by 5% using brightnessctl",
                     Field::Brightness,
                 ),
+                row("Power profile", self.power_state.current.clone().unwrap_or_else(|| "Power Profiles Daemon unavailable".into()), "Enter selects one of the available profiles", Field::PowerProfile),
+                row("Battery-aware profiles", self.power_state.battery_aware.map(on_off).unwrap_or_else(|| "Unavailable".into()), "Enter toggles adjustments triggered by charger and battery events", Field::BatteryAware),
                 row(
                     "Lock after idle",
                     format!("{} seconds", s.lock_timeout),
@@ -894,12 +917,23 @@ impl App {
             15 => self.shell_rows(),
             16 => self.shortcut_rows(),
             17 => self.rule_rows(),
+            18 => vec![
+                row("Export profile", "Write a JSON profile".into(), "Enter a new file path. Leave blank for ~/hyprland-settings-profile.json.", Field::ExportProfile),
+                row("Import profile", "Load a JSON profile for review".into(), "Enter a profile path from a trusted source. Ctrl+S applies the imported preferences.", Field::ImportProfile),
+            ],
+            19 => vec![
+                row("Hostname", self.system_state.hostname.clone().unwrap_or_else(|| "Unavailable".into()), "Enter edits the system hostname", Field::Hostname),
+                row("Time zone", self.system_state.timezone.clone().unwrap_or_else(|| "Unavailable".into()), "Enter an IANA time zone such as America/Detroit", Field::Timezone),
+                row("Automatic time sync", self.system_state.ntp.map(on_off).unwrap_or_else(|| "Unavailable".into()), "Enter enables or disables network time synchronization", Field::Ntp),
+            ],
             _ => Vec::new(),
         }
     }
 
-    fn refresh_window_controls(&mut self) {
+    fn refresh_section(&mut self) {
         match self.category {
+            7 => self.power_state = PowerState::read(),
+            19 => self.system_state = SystemState::read(),
             16 => match window_controls::read_json("binds") {
                 Ok(binds) => self.live_binds = binds,
                 Err(error) => self.status = error.to_string(),
@@ -1323,6 +1357,7 @@ impl App {
 
     fn revert_display_preview(&mut self, reason: &str) {
         if let Some((_, previous)) = self.display_preview.take() {
+            self.preview_imported_displays = false;
             let failures: Vec<_> = previous
                 .iter()
                 .filter_map(|monitor| {
@@ -1361,6 +1396,34 @@ impl App {
         };
         match row.field {
             Field::Wallpaper => self.open_picker(),
+            Field::ExportProfile | Field::ImportProfile => self.editing = Some(String::new()),
+            Field::PowerProfile => {
+                if self.power_state.available.is_empty() {
+                    self.status = "Power Profiles Daemon did not report any profiles".into();
+                } else {
+                    self.editing = Some(self.power_state.current.clone().unwrap_or_default());
+                    self.status = format!(
+                        "Available profiles: {}",
+                        self.power_state.available.join(", ")
+                    );
+                }
+            }
+            Field::BatteryAware => {
+                if let Some(value) = self.power_state.battery_aware {
+                    self.admin_change = Some(AdminChange::BatteryAware(!value));
+                } else {
+                    self.status = "Battery-aware profiles are unavailable".into();
+                }
+            }
+            Field::Hostname => self.editing = self.system_state.hostname.clone(),
+            Field::Timezone => self.editing = self.system_state.timezone.clone(),
+            Field::Ntp => {
+                if let Some(value) = self.system_state.ntp {
+                    self.admin_change = Some(AdminChange::Ntp(!value));
+                } else {
+                    self.status = "No supported network time synchronization service".into();
+                }
+            }
             Field::ShortcutSearch => self.editing = Some(self.shortcut_query.clone()),
             Field::ShortcutAdd => self.editing = Some(String::new()),
             Field::ShortcutEdit(index) => {
@@ -1371,7 +1434,7 @@ impl App {
                     .nth(index)
                     .map(|(keys, action)| format!("{keys} = {action}"));
             }
-            Field::WindowRuleRefresh => self.refresh_window_controls(),
+            Field::WindowRuleRefresh => self.refresh_section(),
             Field::WindowRule(index) => {
                 self.editing = self.rule_classes().get(index).map(|class| {
                     self.settings
@@ -1464,10 +1527,79 @@ impl App {
             return;
         };
         match row.field {
+            Field::PowerProfile | Field::Hostname | Field::Timezone => {
+                self.admin_change = match row.field {
+                    Field::PowerProfile if self.power_state.available.contains(&value) => {
+                        Some(AdminChange::PowerProfile(value))
+                    }
+                    Field::Hostname if system_settings::valid_hostname(&value) => {
+                        Some(AdminChange::Hostname(value))
+                    }
+                    Field::Timezone if system_settings::known_timezone(&value) => {
+                        Some(AdminChange::Timezone(value))
+                    }
+                    _ => {
+                        self.status = match row.field {
+                            Field::PowerProfile => format!(
+                                "Available profiles: {}",
+                                self.power_state.available.join(", ")
+                            ),
+                            Field::Hostname => {
+                                "Enter a valid hostname with letters, digits, hyphens, or dots"
+                                    .into()
+                            }
+                            _ => "Enter a time zone listed by timedatectl list-timezones".into(),
+                        };
+                        None
+                    }
+                };
+                return;
+            }
+            Field::ExportProfile | Field::ImportProfile => {
+                let export = matches!(row.field, Field::ExportProfile);
+                let path = if value.is_empty() && export {
+                    home_dir().join("hyprland-settings-profile.json")
+                } else if value.is_empty() {
+                    self.status = "Enter the path to a profile file".into();
+                    return;
+                } else if let Some(path) = value.strip_prefix("~/") {
+                    home_dir().join(path)
+                } else {
+                    PathBuf::from(value)
+                };
+                self.status = if export {
+                    self.persist_monitor_profiles();
+                    match export_profile(&path, &self.settings) {
+                        Ok(()) => format!("Exported profile to {}", path.display()),
+                        Err(error) => format!("Could not export {}: {error}", path.display()),
+                    }
+                } else {
+                    match import_profile(&path) {
+                        Ok(mut settings) => {
+                            self.monitors = read_monitors();
+                            let live_profiles: Vec<_> = self
+                                .monitors
+                                .iter()
+                                .map(|monitor| monitor.profile.clone())
+                                .collect();
+                            load_monitor_profiles(&mut settings, &mut self.monitors);
+                            self.preview_imported_displays = self
+                                .monitors
+                                .iter()
+                                .zip(&live_profiles)
+                                .any(|(monitor, live)| monitor.profile != *live);
+                            self.settings = settings;
+                            "Profile loaded for review · Ctrl+S applies".into()
+                        }
+                        Err(error) => format!("Could not import {}: {error}", path.display()),
+                    }
+                };
+                return;
+            }
             Field::ShortcutSearch => {
                 self.shortcut_query = value;
                 self.selected = 0;
-                self.refresh_window_controls();
+                self.refresh_section();
                 return;
             }
             Field::ShortcutAdd | Field::ShortcutEdit(_) => {
@@ -1554,6 +1686,13 @@ impl App {
                 self.status = format!("{conflict} is already bound in Hyprland");
                 return;
             }
+        }
+        if self.preview_imported_displays {
+            if self.begin_display_preview() {
+                self.preview_imported_displays = false;
+                self.apply_monitors();
+            }
+            return;
         }
         self.persist_monitor_profiles();
         match save_settings(&self.settings) {
@@ -1986,7 +2125,7 @@ fn main() -> io::Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
-                println!("Hyprland Settings — Cinnamon-inspired Ratatui settings center\n\nUsage: hyprland-settings [--section SECTION]\n\nSections: appearance, windows, workspaces, displays, keyboard, mouse, sound, power, preferred-apps, startup-apps, network, bluetooth, printers, accessibility, privacy, quickshell, shortcuts, window-rules");
+                println!("Hyprland Settings — Cinnamon-inspired Ratatui settings center\n\nUsage: hyprland-settings [--section SECTION]\n\nSections: appearance, windows, workspaces, displays, keyboard, mouse, sound, power, preferred-apps, startup-apps, network, bluetooth, printers, accessibility, privacy, quickshell, shortcuts, window-rules, profiles, system");
                 return Ok(());
             }
             "--section" => {
@@ -2013,6 +2152,8 @@ fn main() -> io::Result<()> {
                     "quickshell" => 15,
                     "shortcuts" => 16,
                     "window-rules" => 17,
+                    "profiles" => 18,
+                    "system" => 19,
                     _ => {
                         eprintln!("Unknown section: {section}\nTry --help");
                         std::process::exit(2);
@@ -2030,7 +2171,7 @@ fn main() -> io::Result<()> {
     }
     let mut app = App::new(settings);
     app.category = initial_category;
-    app.refresh_window_controls();
+    app.refresh_section();
     let mut terminal = init_terminal()?;
     let result = run(&mut terminal, &mut app);
     app.revert_display_preview("Settings closed");
@@ -2051,6 +2192,26 @@ fn restore_terminal(terminal: &mut Tui) -> io::Result<()> {
     terminal.show_cursor()
 }
 
+fn apply_admin_change(terminal: &mut Tui, app: &mut App, change: AdminChange) -> io::Result<()> {
+    restore_terminal(terminal)?;
+    eprintln!("{} · Waiting for Polkit authorization.", change.summary());
+    let result = change.command().status();
+    enable_raw_mode()?;
+    execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+    terminal.clear()?;
+    app.refresh_section();
+    app.status = match result {
+        Ok(status) if status.success() => "System change applied".into(),
+        Ok(status) if status.code() == Some(126) => "System authentication canceled".into(),
+        Ok(status) if status.code() == Some(127) => {
+            "System authentication failed or was unavailable".into()
+        }
+        Ok(status) => format!("System change failed ({status})"),
+        Err(error) => format!("Could not start pkexec: {error}"),
+    };
+    Ok(())
+}
+
 fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
     loop {
         app.update_display_preview();
@@ -2064,6 +2225,7 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                 match key.code {
                     KeyCode::Enter if key.kind == crossterm::event::KeyEventKind::Press => {
                         app.display_preview = None;
+                        app.preview_imported_displays = false;
                         app.persist_monitor_profiles();
                         app.status =
                             "Display layout kept · Ctrl+S saves it for future logins".into();
@@ -2072,6 +2234,21 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                     KeyCode::Right | KeyCode::Char('l') => app.change_selected(1),
                     KeyCode::Esc => app.revert_display_preview("Display preview canceled"),
                     KeyCode::Char('q') => break,
+                    _ => {}
+                }
+                continue;
+            }
+            if app.admin_change.is_some() {
+                match key.code {
+                    KeyCode::Enter if key.kind == crossterm::event::KeyEventKind::Press => {
+                        if let Some(change) = app.admin_change.take() {
+                            apply_admin_change(terminal, app, change)?;
+                        }
+                    }
+                    KeyCode::Esc => {
+                        app.admin_change = None;
+                        app.status = "System change canceled".into();
+                    }
                     _ => {}
                 }
                 continue;
@@ -2125,7 +2302,7 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                     if app.category == 11 {
                         app.bluetooth = read_bluetooth();
                     }
-                    app.refresh_window_controls();
+                    app.refresh_section();
                 }
                 KeyEvent {
                     code: KeyCode::BackTab,
@@ -2139,7 +2316,7 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                     if app.category == 11 {
                         app.bluetooth = read_bluetooth();
                     }
-                    app.refresh_window_controls();
+                    app.refresh_section();
                 }
                 KeyEvent {
                     code: KeyCode::Up, ..
@@ -2262,7 +2439,7 @@ fn draw(frame: &mut Frame, app: &App) {
         .split(frame.area());
     let header = Paragraph::new(Line::from(vec![
         Span::styled(
-            "   Hyprland Settings ",
+            " ⚙  Hyprland Settings ",
             Style::default()
                 .fg(MOCHA.mauve)
                 .add_modifier(Modifier::BOLD),
@@ -2336,6 +2513,24 @@ fn draw(frame: &mut Frame, app: &App) {
     }
     if app.editing.is_some() {
         draw_edit(frame, app);
+    }
+    if let Some(change) = &app.admin_change {
+        let area = centered(frame.area(), 66, 7);
+        frame.render_widget(Clear, area);
+        frame.render_widget(
+            Paragraph::new(format!(
+                "{}\n\nEnter opens system authentication · Esc cancels",
+                change.summary()
+            ))
+            .wrap(Wrap { trim: true })
+            .block(
+                Block::default()
+                    .title(" Administrator authorization ")
+                    .borders(Borders::ALL),
+            )
+            .style(Style::default().bg(MOCHA.mantle).fg(MOCHA.text)),
+            area,
+        );
     }
     if app.pairing.is_some() {
         draw_bluetooth_pairing(frame, app);
@@ -2597,6 +2792,59 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
+fn load_monitor_profiles(settings: &mut Settings, monitors: &mut [MonitorInfo]) {
+    for monitor in monitors {
+        if let Some(saved) = settings
+            .monitors
+            .iter()
+            .find(|profile| profile.name == monitor.profile.name)
+        {
+            monitor.profile = saved.clone();
+        } else {
+            settings.monitors.push(monitor.profile.clone());
+        }
+    }
+}
+
+const PROFILE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct SettingsProfile<T> {
+    version: u32,
+    settings: T,
+}
+
+fn export_profile(path: &Path, settings: &Settings) -> io::Result<()> {
+    let mut json = serde_json::to_vec_pretty(&SettingsProfile {
+        version: PROFILE_VERSION,
+        settings,
+    })
+    .map_err(io::Error::other)?;
+    json.push(b'\n');
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    if let Err(error) = file.write_all(&json).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn import_profile(path: &Path) -> io::Result<Settings> {
+    let profile: SettingsProfile<Settings> = serde_json::from_slice(&fs::read(path)?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if profile.version != PROFILE_VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Unsupported profile version {}", profile.version),
+        ));
+    }
+    Ok(profile.settings)
+}
+
 fn load_settings() -> Settings {
     let path = settings_path();
     fs::read(path)
@@ -2611,7 +2859,7 @@ fn save_settings(settings: &Settings) -> io::Result<PathBuf> {
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
-    atomic_write(&path, &json)?;
+    atomic_write_with_backup(&path, &json)?;
     Ok(path)
 }
 

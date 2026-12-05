@@ -1,3 +1,5 @@
+mod window_controls;
+
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -42,6 +44,12 @@ const CATEGORIES: &[(&str, &str)] = &[
     ("Printers", "CUPS printer status"),
     ("Accessibility", "Text scale and accessible colors"),
     ("Privacy", "Lock and idle settings"),
+    ("Quickshell", "Bar, clock, widgets, and notifications"),
+    (
+        "Shortcuts",
+        "Search active bindings and manage custom shortcuts",
+    ),
+    ("Window Rules", "Choose how specific apps open"),
 ];
 
 const MOCHA: Palette = Palette {
@@ -94,6 +102,13 @@ struct Settings {
     lock_timeout: u16,
     monitors: Vec<MonitorProfile>,
     bar_scales: BTreeMap<String, u8>,
+    shell: BTreeMap<String, u8>,
+    bars: BTreeMap<String, String>,
+    notification_output: String,
+    touchpad: BTreeMap<String, u8>,
+    splash_quotes: bool,
+    shortcuts: BTreeMap<String, String>,
+    window_rules: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -126,9 +141,135 @@ impl Default for Settings {
             lock_timeout: 600,
             monitors: Vec::new(),
             bar_scales: BTreeMap::new(),
+            shell: BTreeMap::new(),
+            bars: BTreeMap::new(),
+            notification_output: String::new(),
+            touchpad: BTreeMap::new(),
+            splash_quotes: false,
+            shortcuts: BTreeMap::new(),
+            window_rules: BTreeMap::new(),
         }
     }
 }
+
+#[derive(Clone, Copy)]
+struct SettingOption {
+    key: &'static str,
+    label: &'static str,
+    default: u8,
+    min: u8,
+    max: u8,
+    step: u8,
+    unit: &'static str,
+}
+
+impl SettingOption {
+    const fn toggle(key: &'static str, label: &'static str, default: bool) -> Self {
+        Self {
+            key,
+            label,
+            default: default as u8,
+            min: 0,
+            max: 1,
+            step: 1,
+            unit: "",
+        }
+    }
+
+    fn row(self, values: &BTreeMap<String, u8>, field: Field) -> Row {
+        let value = values.get(self.key).copied().unwrap_or(self.default);
+        let value = if self.key == "clock_24h" {
+            if value == 0 {
+                "12-hour".into()
+            } else {
+                "24-hour".into()
+            }
+        } else if self.key == "notification_seconds" && value == 0 {
+            "App default".into()
+        } else if self.max == 1 {
+            on_off(value != 0)
+        } else {
+            format!("{value}{}", self.unit)
+        };
+        row(
+            self.label,
+            value,
+            "←/→ changes the value · Ctrl+S applies",
+            field,
+        )
+    }
+
+    fn change(self, values: &mut BTreeMap<String, u8>, delta: i8) {
+        let value = values.entry(self.key.into()).or_insert(self.default);
+        *value = if self.max == 1 {
+            (*value == 0) as u8
+        } else {
+            (i16::from(*value) + i16::from(self.step) * i16::from(delta))
+                .clamp(i16::from(self.min), i16::from(self.max)) as u8
+        };
+    }
+}
+
+const SHELL_OPTIONS: &[SettingOption] = &[
+    SettingOption::toggle("clock_24h", "Clock format", false),
+    SettingOption::toggle("clock_date", "Clock date", true),
+    SettingOption::toggle("clock_seconds", "Clock seconds", false),
+    SettingOption::toggle("quiet", "Do Not Disturb", false),
+    SettingOption {
+        key: "notification_seconds",
+        label: "Notification duration",
+        default: 0,
+        min: 0,
+        max: 30,
+        step: 1,
+        unit: " s",
+    },
+    SettingOption {
+        key: "opacity",
+        label: "Bar opacity",
+        default: 100,
+        min: 0,
+        max: 100,
+        step: 5,
+        unit: "%",
+    },
+    SettingOption {
+        key: "spacing",
+        label: "Bar widget spacing",
+        default: 4,
+        min: 0,
+        max: 24,
+        step: 1,
+        unit: " px",
+    },
+    SettingOption::toggle("workspaces", "Show workspaces", true),
+    SettingOption::toggle("window", "Show active window title", true),
+    SettingOption::toggle("tv_enabled", "Enable TV mode", true),
+    SettingOption::toggle("tv", "Show TV mode button", true),
+    SettingOption::toggle("media", "Show media", true),
+    SettingOption::toggle("tray", "Show system tray", true),
+    SettingOption::toggle("network", "Show network", true),
+    SettingOption::toggle("bluetooth", "Show Bluetooth", true),
+    SettingOption::toggle("status", "Show system status", true),
+    SettingOption::toggle("battery", "Show battery", true),
+    SettingOption::toggle("audio", "Show volume", true),
+    SettingOption::toggle("clock", "Show clock", true),
+];
+
+const TOUCHPAD_OPTIONS: &[SettingOption] = &[
+    SettingOption::toggle("tap_to_click", "Tap to click", true),
+    SettingOption::toggle("tap_and_drag", "Tap and drag", true),
+    SettingOption::toggle("disable_while_typing", "Disable while typing", true),
+    SettingOption {
+        key: "scroll_factor",
+        label: "Touchpad scroll speed",
+        default: 100,
+        min: 10,
+        max: 250,
+        step: 10,
+        unit: "%",
+    },
+];
 
 #[derive(Clone, Copy)]
 enum Field {
@@ -176,7 +317,27 @@ enum Field {
     MonitorScale(usize),
     BarScale(usize),
     TvMode,
+    ShellOption(SettingOption),
+    TouchpadOption(SettingOption),
+    BarPlacement(usize),
+    NotificationOutput,
+    SplashQuotes,
+    WallpaperStatus,
+    ShortcutSearch,
+    ShortcutAdd,
+    ShortcutEdit(usize),
+    WindowRule(usize),
+    WindowRuleRefresh,
     Info,
+}
+
+fn row(label: &str, value: String, help: &'static str, field: Field) -> Row {
+    Row {
+        label: label.into(),
+        value,
+        help,
+        field,
+    }
 }
 
 #[derive(Clone)]
@@ -298,6 +459,10 @@ struct App {
     picker_index: usize,
     in_picker: bool,
     help: bool,
+    shortcut_query: String,
+    live_binds: Vec<window_controls::LiveBind>,
+    window_classes: Vec<String>,
+    display_preview: Option<(std::time::Instant, Vec<MonitorInfo>)>,
     monitors: Vec<MonitorInfo>,
     network: NetworkSnapshot,
     bluetooth: BluetoothSnapshot,
@@ -330,6 +495,10 @@ impl App {
             picker_index: 0,
             in_picker: false,
             help: false,
+            shortcut_query: String::new(),
+            live_binds: Vec::new(),
+            window_classes: Vec::new(),
+            display_preview: None,
             monitors,
             network: read_network(),
             bluetooth: read_bluetooth(),
@@ -341,12 +510,6 @@ impl App {
 
     fn rows(&self) -> Vec<Row> {
         let s = &self.settings;
-        let row = |label: &str, value: String, help, field| Row {
-            label: label.to_string(),
-            value,
-            help,
-            field,
-        };
         match self.category {
             0 => vec![
                 row(
@@ -359,6 +522,8 @@ impl App {
                     "Press Enter or w to browse common image folders; e to enter a path",
                     Field::Wallpaper,
                 ),
+                row("Wallpaper status", "Check Hyprpaper".into(), "Enter checks the running daemon and wallpaper layer", Field::WallpaperStatus),
+                row("Show splash quotes", on_off(s.splash_quotes), "Applies to Hyprland and Hyprpaper on the next login", Field::SplashQuotes),
                 row(
                     "Catppuccin flavor",
                     s.flavor.clone(),
@@ -478,19 +643,19 @@ impl App {
                     rows.push(row(
                         &format!("{title} placement"),
                         monitor_placement(index, &self.monitors),
-                        "←/→ moves this output left or right; changes apply immediately",
+                        "←/→ moves this output left or right; press Enter to keep the preview",
                         Field::MonitorPosition(index),
                     ));
                     rows.push(row(
                         &format!("{title} resolution / refresh"),
                         monitor.profile.mode.clone(),
-                        "←/→ cycles the modes Hyprland reports; applies immediately",
+                        "←/→ cycles the modes Hyprland reports; press Enter to keep the preview",
                         Field::MonitorMode(index),
                     ));
                     rows.push(row(
                         &format!("{title} scale"),
                         format!("{:.2}", monitor.profile.scale),
-                        "←/→ cycles scales supported by this resolution",
+                        "←/→ previews supported scales; Enter keeps the change",
                         Field::MonitorScale(index),
                     ));
                     rows.push(row(
@@ -514,7 +679,8 @@ impl App {
                 "XKB layout name, for example us or us,ru",
                 Field::KeyboardLayout,
             )],
-            5 => vec![
+            5 => {
+                let mut rows = vec![
                 row(
                     "Pointer sensitivity",
                     s.mouse_sensitivity.to_string(),
@@ -527,7 +693,10 @@ impl App {
                     "Toggle natural scrolling for touchpads",
                     Field::NaturalScroll,
                 ),
-            ],
+                ];
+                rows.extend(TOUCHPAD_OPTIONS.iter().map(|&option| option.row(&s.touchpad, Field::TouchpadOption(option))));
+                rows
+            }
             6 => vec![
                 row(
                     "Output volume",
@@ -722,8 +891,161 @@ impl App {
                 "Used by Hypridle; choose 0 to disable automatic locking",
                 Field::LockTimeout,
             )],
+            15 => self.shell_rows(),
+            16 => self.shortcut_rows(),
+            17 => self.rule_rows(),
             _ => Vec::new(),
         }
+    }
+
+    fn refresh_window_controls(&mut self) {
+        match self.category {
+            16 => match window_controls::read_json("binds") {
+                Ok(binds) => self.live_binds = binds,
+                Err(error) => self.status = error.to_string(),
+            },
+            17 => match window_controls::read_json::<Vec<window_controls::Client>>("clients") {
+                Ok(clients) => {
+                    self.window_classes = clients
+                        .into_iter()
+                        .map(|client| client.class)
+                        .filter(|class| !class.is_empty())
+                        .collect();
+                    self.window_classes.sort();
+                    self.window_classes.dedup();
+                }
+                Err(error) => self.status = error.to_string(),
+            },
+            _ => {}
+        }
+    }
+
+    fn shortcut_rows(&self) -> Vec<Row> {
+        let query = self.shortcut_query.to_lowercase();
+        let matches =
+            |label: &str, value: &str| format!("{label} {value}").to_lowercase().contains(&query);
+        let mut rows = vec![
+            row("Search shortcuts", self.shortcut_query.clone(), "Enter filters by key, description, or action", Field::ShortcutSearch),
+            row("Add shortcut", "Create a custom binding".into(), "Enter CHORD = ACTION, e.g. Super + F8 = exec kitty. Other actions: workspace N, move N, fullscreen, float, close", Field::ShortcutAdd),
+        ];
+        for (index, (keys, action)) in self.settings.shortcuts.iter().enumerate() {
+            if matches(keys, action) {
+                rows.push(row(
+                    keys,
+                    action.clone(),
+                    "Custom shortcut · Enter edits · Delete removes",
+                    Field::ShortcutEdit(index),
+                ));
+            }
+        }
+        for bind in self.live_binds.iter().filter(|bind| !bind.managed()) {
+            let keys = bind.chord();
+            let value = format!("{} {} {}", bind.description, bind.dispatcher, bind.arg)
+                .trim()
+                .to_owned();
+            let label = if bind.submap.is_empty() {
+                keys
+            } else {
+                format!("{keys} [{}]", bind.submap)
+            };
+            if matches(&label, &value) {
+                rows.push(row(
+                    &label,
+                    value,
+                    "Active binding from Hyprland",
+                    Field::Info,
+                ));
+            }
+        }
+        rows
+    }
+
+    fn rule_classes(&self) -> Vec<&str> {
+        let mut classes: Vec<_> = self
+            .window_classes
+            .iter()
+            .chain(self.settings.window_rules.keys())
+            .map(String::as_str)
+            .collect();
+        classes.sort_unstable();
+        classes.dedup();
+        classes
+    }
+
+    fn rule_rows(&self) -> Vec<Row> {
+        let mut rows = vec![row(
+            "Refresh running apps",
+            "Scan open windows".into(),
+            "Enter reads current window classes",
+            Field::WindowRuleRefresh,
+        )];
+        for (index, class) in self.rule_classes().into_iter().enumerate() {
+            let effect = self
+                .settings
+                .window_rules
+                .get(class)
+                .map(String::as_str)
+                .unwrap_or("Default");
+            rows.push(row(class, effect.into(), "Enter float, fullscreen, workspace N, or e.g. float, workspace 2. Clear to remove.", Field::WindowRule(index)));
+        }
+        rows
+    }
+
+    fn edit_shortcut(&mut self, index: Option<usize>, value: &str) -> Result<(), String> {
+        let (keys, action) = window_controls::parse_shortcut(value)?;
+        let old = index.and_then(|index| self.settings.shortcuts.keys().nth(index).cloned());
+        let mut proposed = self.settings.shortcuts.clone();
+        if let Some(old) = old {
+            proposed.remove(&old);
+        }
+        if proposed
+            .keys()
+            .any(|existing| existing.eq_ignore_ascii_case(&keys))
+        {
+            return Err(format!("{keys} is already used by a custom shortcut"));
+        }
+        proposed.insert(keys, action);
+        self.live_binds = window_controls::read_json("binds").map_err(|error| error.to_string())?;
+        if let Some(conflict) = window_controls::shortcut_conflicts(&proposed, &self.live_binds) {
+            return Err(format!("{conflict} is already bound in Hyprland"));
+        }
+        self.settings.shortcuts = proposed;
+        Ok(())
+    }
+
+    fn shell_rows(&self) -> Vec<Row> {
+        let s = &self.settings;
+        let mut rows = vec![row(
+            "Notification output",
+            if s.notification_output.is_empty() {
+                "Focused display".into()
+            } else {
+                s.notification_output.clone()
+            },
+            "Choose a display for new popups",
+            Field::NotificationOutput,
+        )];
+        for (index, monitor) in self.monitors.iter().enumerate() {
+            let name = &monitor.profile.name;
+            rows.push(row(
+                &format!("{name} bar position"),
+                s.bars.get(name).cloned().unwrap_or_else(|| "Top".into()),
+                "Choose Top, Bottom, or Hidden",
+                Field::BarPlacement(index),
+            ));
+            rows.push(row(
+                &format!("{name} bar scale"),
+                format!("{}%", s.bar_scales.get(name).copied().unwrap_or(100)),
+                "←/→ adjusts scale by 5%",
+                Field::BarScale(index),
+            ));
+        }
+        rows.extend(
+            SHELL_OPTIONS
+                .iter()
+                .map(|&option| option.row(&s.shell, Field::ShellOption(option))),
+        );
+        rows
     }
 
     fn change_selected(&mut self, delta: i8) {
@@ -747,6 +1069,25 @@ impl App {
         }
         let s = &mut self.settings;
         match row.field {
+            Field::TouchpadOption(option) => option.change(&mut s.touchpad, delta),
+            Field::ShellOption(option) => option.change(&mut s.shell, delta),
+            Field::SplashQuotes => s.splash_quotes = !s.splash_quotes,
+            Field::BarPlacement(index) => cycle(
+                s.bars
+                    .entry(self.monitors[index].profile.name.clone())
+                    .or_insert_with(|| "Top".into()),
+                &["Top", "Bottom", "Hidden"],
+                delta,
+            ),
+            Field::NotificationOutput => {
+                let mut outputs = vec![""];
+                outputs.extend(
+                    self.monitors
+                        .iter()
+                        .map(|monitor| monitor.profile.name.as_str()),
+                );
+                cycle(&mut s.notification_output, &outputs, delta);
+            }
             Field::Layout => cycle(
                 &mut s.layout,
                 &["dwindle", "master", "scrolling", "monocle"],
@@ -859,8 +1200,12 @@ impl App {
             return;
         }
         order.swap(current, target);
+        if !self.begin_display_preview() {
+            self.monitors = read_monitors();
+            return;
+        }
         self.reflow_monitors(&order);
-        self.apply_monitors("Monitor order applied");
+        self.apply_monitors();
     }
 
     fn change_monitor_mode(&mut self, index: usize, delta: i8) {
@@ -881,8 +1226,12 @@ impl App {
         self.monitors[index].profile.mode = modes[next].clone();
         let mut order = (0..self.monitors.len()).collect::<Vec<_>>();
         order.sort_by_key(|i| self.monitors[*i].profile.x);
+        if !self.begin_display_preview() {
+            self.monitors = read_monitors();
+            return;
+        }
         self.reflow_monitors(&order);
-        self.apply_monitors("Display mode applied");
+        self.apply_monitors();
     }
 
     fn change_monitor_scale(&mut self, index: usize, delta: i8) {
@@ -905,8 +1254,12 @@ impl App {
         self.monitors[index].profile.scale = scales[next];
         let mut order = (0..self.monitors.len()).collect::<Vec<_>>();
         order.sort_by_key(|i| self.monitors[*i].profile.x);
+        if !self.begin_display_preview() {
+            self.monitors = read_monitors();
+            return;
+        }
         self.reflow_monitors(&order);
-        self.apply_monitors("Display scale applied");
+        self.apply_monitors();
     }
 
     fn reflow_monitors(&mut self, order: &[usize]) {
@@ -925,21 +1278,66 @@ impl App {
         }
     }
 
-    fn apply_monitors(&mut self, success_message: &str) {
-        let profiles = self
-            .monitors
-            .iter()
-            .map(|monitor| monitor.profile.clone())
-            .collect::<Vec<_>>();
-        for profile in profiles {
-            if let Err(error) = apply_monitor(&profile) {
-                self.persist_monitor_profiles();
-                self.status = format!("Could not apply {}: {error}", profile.name);
+    fn begin_display_preview(&mut self) -> bool {
+        if self.display_preview.is_some() {
+            return true;
+        }
+        let previous = read_monitors();
+        if previous.is_empty() {
+            self.status = "Could not read the live layout for rollback".into();
+            return false;
+        }
+        self.display_preview = Some((
+            std::time::Instant::now() + Duration::from_secs(15),
+            previous,
+        ));
+        true
+    }
+
+    fn apply_monitors(&mut self) {
+        for monitor in &self.monitors {
+            if let Err(error) = apply_monitor(&monitor.profile) {
+                let message = format!("Could not apply {}: {error}", monitor.profile.name);
+                self.revert_display_preview(&message);
                 return;
             }
         }
-        self.persist_monitor_profiles();
-        self.status = format!("{success_message}; Ctrl+S saves this layout for future logins");
+        if let Some((deadline, _)) = &mut self.display_preview {
+            *deadline = std::time::Instant::now() + Duration::from_secs(15);
+        }
+    }
+
+    fn update_display_preview(&mut self) {
+        if let Some((deadline, _)) = &self.display_preview {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                self.revert_display_preview("Display preview timed out");
+            } else {
+                self.status = format!(
+                    "Keep this display layout? Enter keeps · Esc reverts · {} s",
+                    remaining.as_millis().div_ceil(1000)
+                );
+            }
+        }
+    }
+
+    fn revert_display_preview(&mut self, reason: &str) {
+        if let Some((_, previous)) = self.display_preview.take() {
+            let failures: Vec<_> = previous
+                .iter()
+                .filter_map(|monitor| {
+                    apply_monitor(&monitor.profile)
+                        .err()
+                        .map(|error| format!("{}: {error}", monitor.profile.name))
+                })
+                .collect();
+            self.monitors = read_monitors();
+            self.status = if failures.is_empty() {
+                format!("{reason} · previous display layout restored")
+            } else {
+                format!("{reason} · rollback failed for {}", failures.join(", "))
+            };
+        }
     }
 
     fn persist_monitor_profiles(&mut self) {
@@ -963,6 +1361,35 @@ impl App {
         };
         match row.field {
             Field::Wallpaper => self.open_picker(),
+            Field::ShortcutSearch => self.editing = Some(self.shortcut_query.clone()),
+            Field::ShortcutAdd => self.editing = Some(String::new()),
+            Field::ShortcutEdit(index) => {
+                self.editing = self
+                    .settings
+                    .shortcuts
+                    .iter()
+                    .nth(index)
+                    .map(|(keys, action)| format!("{keys} = {action}"));
+            }
+            Field::WindowRuleRefresh => self.refresh_window_controls(),
+            Field::WindowRule(index) => {
+                self.editing = self.rule_classes().get(index).map(|class| {
+                    self.settings
+                        .window_rules
+                        .get(*class)
+                        .cloned()
+                        .unwrap_or_default()
+                });
+            }
+            Field::WallpaperStatus => {
+                self.status = match hyprctl_checked(&["hyprpaper", "listactive"]) {
+                    Ok(active) if !active.is_empty() => {
+                        active.lines().collect::<Vec<_>>().join(" · ")
+                    }
+                    Ok(_) => "Hyprpaper is running; no active wallpaper reported".into(),
+                    Err(error) => format!("Hyprpaper IPC unavailable: {error}"),
+                };
+            }
             Field::FontName => self.editing = Some(self.settings.font_name.clone()),
             Field::Terminal => self.editing = Some(self.settings.terminal.clone()),
             Field::FileManager => self.editing = Some(self.settings.file_manager.clone()),
@@ -1037,6 +1464,43 @@ impl App {
             return;
         };
         match row.field {
+            Field::ShortcutSearch => {
+                self.shortcut_query = value;
+                self.selected = 0;
+                self.refresh_window_controls();
+                return;
+            }
+            Field::ShortcutAdd | Field::ShortcutEdit(_) => {
+                let index = match row.field {
+                    Field::ShortcutEdit(index) => Some(index),
+                    _ => None,
+                };
+                if let Err(error) = self.edit_shortcut(index, &value) {
+                    self.status = error;
+                    return;
+                }
+                self.selected = 0;
+            }
+            Field::WindowRule(index) => {
+                let Some(class) = self
+                    .rule_classes()
+                    .get(index)
+                    .map(|class| class.to_string())
+                else {
+                    return;
+                };
+                if value.is_empty() {
+                    self.settings.window_rules.remove(&class);
+                } else if window_controls::window_effects(&value).is_some() {
+                    self.settings.window_rules.insert(class, value);
+                } else {
+                    self.status =
+                        "Use float, fullscreen, workspace N, or combine a mode with a workspace"
+                            .into();
+                    return;
+                }
+                self.selected = 0;
+            }
             Field::Terminal => self.settings.terminal = value,
             Field::FileManager => self.settings.file_manager = value,
             Field::Launcher => self.settings.launcher = value,
@@ -1076,6 +1540,21 @@ impl App {
     }
 
     fn save(&mut self) {
+        if !self.settings.shortcuts.is_empty() {
+            match window_controls::read_json("binds") {
+                Ok(binds) => self.live_binds = binds,
+                Err(error) => {
+                    self.status = format!("Could not verify shortcut conflicts: {error}");
+                    return;
+                }
+            }
+            if let Some(conflict) =
+                window_controls::shortcut_conflicts(&self.settings.shortcuts, &self.live_binds)
+            {
+                self.status = format!("{conflict} is already bound in Hyprland");
+                return;
+            }
+        }
         self.persist_monitor_profiles();
         match save_settings(&self.settings) {
             Ok(path) => match apply_settings(&self.settings) {
@@ -1470,6 +1949,13 @@ impl App {
     }
 
     fn toggle_tv_mode(&mut self) {
+        match load_settings().shell.get("tv_enabled").copied() {
+            Some(0) => {
+                self.status = "TV mode is disabled in Quickshell settings".into();
+                return;
+            }
+            _ => {}
+        }
         let data_home = env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join(".local/share"));
@@ -1500,7 +1986,7 @@ fn main() -> io::Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
-                println!("Hyprland Settings — Cinnamon-inspired Ratatui settings center\n\nUsage: hyprland-settings [--section SECTION]\n\nSections: appearance, windows, workspaces, displays, keyboard, mouse, sound, power, preferred-apps, startup-apps, network, bluetooth, printers, accessibility, privacy");
+                println!("Hyprland Settings — Cinnamon-inspired Ratatui settings center\n\nUsage: hyprland-settings [--section SECTION]\n\nSections: appearance, windows, workspaces, displays, keyboard, mouse, sound, power, preferred-apps, startup-apps, network, bluetooth, printers, accessibility, privacy, quickshell, shortcuts, window-rules");
                 return Ok(());
             }
             "--section" => {
@@ -1524,6 +2010,9 @@ fn main() -> io::Result<()> {
                     "printers" => 12,
                     "accessibility" => 13,
                     "privacy" => 14,
+                    "quickshell" => 15,
+                    "shortcuts" => 16,
+                    "window-rules" => 17,
                     _ => {
                         eprintln!("Unknown section: {section}\nTry --help");
                         std::process::exit(2);
@@ -1541,8 +2030,10 @@ fn main() -> io::Result<()> {
     }
     let mut app = App::new(settings);
     app.category = initial_category;
+    app.refresh_window_controls();
     let mut terminal = init_terminal()?;
     let result = run(&mut terminal, &mut app);
+    app.revert_display_preview("Settings closed");
     restore_terminal(&mut terminal)?;
     result
 }
@@ -1562,12 +2053,29 @@ fn restore_terminal(terminal: &mut Tui) -> io::Result<()> {
 
 fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
     loop {
+        app.update_display_preview();
         app.poll_bluetooth_pairing();
         terminal.draw(|frame| draw(frame, app))?;
         if !event::poll(Duration::from_millis(100))? {
             continue;
         }
         if let Event::Key(key) = event::read()? {
+            if app.display_preview.is_some() {
+                match key.code {
+                    KeyCode::Enter if key.kind == crossterm::event::KeyEventKind::Press => {
+                        app.display_preview = None;
+                        app.persist_monitor_profiles();
+                        app.status =
+                            "Display layout kept · Ctrl+S saves it for future logins".into();
+                    }
+                    KeyCode::Left | KeyCode::Char('h') => app.change_selected(-1),
+                    KeyCode::Right | KeyCode::Char('l') => app.change_selected(1),
+                    KeyCode::Esc => app.revert_display_preview("Display preview canceled"),
+                    KeyCode::Char('q') => break,
+                    _ => {}
+                }
+                continue;
+            }
             if app.pairing.is_some() {
                 app.handle_bluetooth_pairing_key(key);
                 continue;
@@ -1617,6 +2125,7 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                     if app.category == 11 {
                         app.bluetooth = read_bluetooth();
                     }
+                    app.refresh_window_controls();
                 }
                 KeyEvent {
                     code: KeyCode::BackTab,
@@ -1630,6 +2139,7 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                     if app.category == 11 {
                         app.bluetooth = read_bluetooth();
                     }
+                    app.refresh_window_controls();
                 }
                 KeyEvent {
                     code: KeyCode::Up, ..
@@ -1701,6 +2211,16 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                     ..
                 } => {
                     if let Some(Row {
+                        field: Field::ShortcutEdit(index),
+                        ..
+                    }) = app.rows().get(app.selected)
+                    {
+                        if let Some(key) = app.settings.shortcuts.keys().nth(*index).cloned() {
+                            app.settings.shortcuts.remove(&key);
+                            app.selected = 0;
+                            app.status = "Shortcut removed · Ctrl+S applies".into();
+                        }
+                    } else if let Some(Row {
                         field: Field::NetworkProfile(i),
                         ..
                     }) = app.rows().get(app.selected).cloned()
@@ -2161,29 +2681,56 @@ fn apply_settings(s: &Settings) -> io::Result<String> {
             .spawn();
     }
 
-    if !s.wallpaper.trim().is_empty() {
-        let path = s.wallpaper.trim();
-        let target = format!(", {path}, cover");
-        let paper = format!(
-            "splash = false\nwallpaper {{\n    monitor =\n    path = {}\n    fit_mode = cover\n}}\n",
-            escape_conf(path)
-        );
-        let paper_path = config_dir.join("hyprpaper.conf");
+    let wallpaper = apply_wallpaper(s, &config_dir);
+    apply_appearance(s)?;
+    hyprctl_checked(&["reload"])?;
+    let errors = hyprctl_checked(&["configerrors"])?;
+    if !errors.is_empty() {
+        return Err(io::Error::other(errors));
+    }
+    wallpaper.map(|status| format!("Hyprland reloaded · {status}"))
+}
+
+fn apply_wallpaper(s: &Settings, config_dir: &Path) -> io::Result<&'static str> {
+    let paper_path = config_dir.join("hyprpaper.conf");
+    let path = s.wallpaper.trim();
+    if path.is_empty() {
+        let original = match fs::read_to_string(&paper_path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error),
+        };
+        // Preserve existing wallpaper blocks and make the managed setting last.
+        let mut paper = original
+            .lines()
+            .filter(|line| {
+                !line
+                    .split_once('=')
+                    .is_some_and(|(key, _)| key.trim() == "splash")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !paper.is_empty() {
+            paper.push('\n');
+        }
+        paper.push_str(&format!("splash = {}\n", s.splash_quotes));
         atomic_write_with_backup(&paper_path, paper.as_bytes())?;
-        let _ = Command::new("hyprctl")
-            .args(["hyprpaper", "wallpaper", target.as_str()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        return Ok("Splash preference saved");
     }
 
-    apply_appearance(s)?;
-    let _ = Command::new("hyprctl")
-        .arg("reload")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    Ok("Lua settings written; Hyprland reload requested".into())
+    let paper = format!(
+        "splash = {}\nwallpaper {{\n    monitor =\n    path = {}\n    fit_mode = cover\n}}\n",
+        s.splash_quotes,
+        escape_conf(path)
+    );
+    atomic_write_with_backup(&paper_path, paper.as_bytes())?;
+    let target = format!(", {path}, cover");
+    let result = hyprctl_checked(&["hyprpaper", "wallpaper", &target])?;
+    if result.is_empty() || result == "ok" {
+        Ok("Wallpaper sent to Hyprpaper")
+    } else {
+        Err(io::Error::other(result))
+    }
 }
 
 fn generate_hypridle(s: &Settings) -> String {
@@ -2261,7 +2808,7 @@ hl.config({{
   decoration = {{ rounding = {}, blur = {{ enabled = {} }} }},
   animations = {{ enabled = {} }},
   input = {{ kb_layout = "{}", sensitivity = {:.2}, touchpad = {{ natural_scroll = {} }} }},
-  misc = {{ disable_hyprland_logo = true }},
+  misc = {{ disable_hyprland_logo = true, disable_splash_rendering = {} }},
 }})
 
 hl.env("GTK_THEME", "{}")
@@ -2286,6 +2833,7 @@ hl.on("hyprland.start", function()
         lua_escape(&s.keyboard_layout),
         s.mouse_sensitivity as f32 / 100.0,
         lua_bool(s.natural_scroll),
+        lua_bool(!s.splash_quotes),
         gtk_theme,
         icon_theme,
         cursor,
@@ -2295,15 +2843,22 @@ hl.on("hyprland.start", function()
         lua_bool(s.high_contrast)
     );
     let mut monitor_rules = String::new();
+    for option in TOUCHPAD_OPTIONS {
+        if let Some(&value) = s.touchpad.get(option.key) {
+            let value = if option.max == 1 {
+                (value != 0).to_string()
+            } else {
+                (f64::from(value) / 100.0).to_string()
+            };
+            monitor_rules.push_str(&format!(
+                "hl.config({{ [\"input.touchpad.{}\"] = {value} }})\n",
+                option.key
+            ));
+        }
+    }
     for monitor in &s.monitors {
-        monitor_rules.push_str(&format!(
-            "hl.monitor({{ output = \"{}\", mode = \"{}\", position = \"{}x{}\", scale = {:.2} }})\n",
-            lua_escape(&monitor.name),
-            lua_escape(&monitor.mode),
-            monitor.x,
-            monitor.y,
-            monitor.scale
-        ));
+        monitor_rules.push_str(&monitor_lua(monitor));
+        monitor_rules.push('\n');
     }
     if let Some(start) = lua.find("hl.on(\"hyprland.start\"") {
         lua.insert_str(start, &monitor_rules);
@@ -2320,20 +2875,13 @@ hl.on("hyprland.start", function()
             ));
         }
     }
-    if !s.wallpaper.is_empty() {
-        let path = s.wallpaper.trim();
-        let command = format!(
-            "hyprctl hyprpaper wallpaper {}",
-            shell_quote(&format!(", {path}, cover"))
-        );
-        lua.push_str(&format!("  hl.exec_cmd(\"{}\")\n", lua_escape(&command)));
-    }
     for app in &s.startup_apps {
         if !app.trim().is_empty() && !app.chars().any(|c| matches!(c, '\n' | '\r')) {
             lua.push_str(&format!("  hl.exec_cmd(\"{}\")\n", lua_escape(app)));
         }
     }
     lua.push_str("end)\n");
+    window_controls::append_lua(&mut lua, &s.shortcuts, &s.window_rules);
     lua
 }
 
@@ -2696,20 +3244,51 @@ fn monitor_placement(index: usize, monitors: &[MonitorInfo]) -> String {
     }
 }
 
+fn monitor_lua(profile: &MonitorProfile) -> String {
+    format!(
+        "hl.monitor({{ output = \"{}\", mode = \"{}\", position = \"{}x{}\", scale = {:.2} }})",
+        lua_escape(&profile.name),
+        lua_escape(&profile.mode),
+        profile.x,
+        profile.y,
+        profile.scale
+    )
+}
+
+fn hyprctl_checked(args: &[&str]) -> io::Result<String> {
+    let output = Command::new("hyprctl").args(args).output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success()
+        || !stderr.trim().is_empty()
+        || stdout
+            .lines()
+            .any(|line| line.to_ascii_lowercase().starts_with("error"))
+    {
+        let details = if stderr.trim().is_empty() {
+            stdout.as_str()
+        } else {
+            stderr.trim()
+        };
+        Err(io::Error::other(
+            if details.is_empty() {
+                "Hyprland command failed"
+            } else {
+                details
+            }
+            .to_owned(),
+        ))
+    } else {
+        Ok(stdout)
+    }
+}
+
 fn apply_monitor(profile: &MonitorProfile) -> io::Result<()> {
-    let specification = format!(
-        "{},{},{}x{},{}",
-        profile.name, profile.mode, profile.x, profile.y, profile.scale
-    );
-    let output = Command::new("hyprctl")
-        .args(["keyword", "monitor", specification.as_str()])
-        .output()?;
-    if output.status.success() {
+    let result = hyprctl_checked(&["eval", &monitor_lua(profile)])?;
+    if result == "ok" {
         Ok(())
     } else {
-        Err(io::Error::other(
-            String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        ))
+        Err(io::Error::other(result))
     }
 }
 
@@ -3005,8 +3584,4 @@ fn escape_conf(value: &str) -> String {
         .replace('\\', "\\\\")
         .replace('\n', "")
         .replace('\r', "")
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }

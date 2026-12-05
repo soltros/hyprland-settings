@@ -14,7 +14,15 @@ To start directly in a section, use `hyprland-settings --section network` or `hy
 
 Use arrow keys to navigate. Left and right change values; Enter edits text or performs the selected network/device action; `w` opens the wallpaper picker; `Ctrl+S` writes preferences and applies supported changes; `?` opens help. In Network, select **Refresh network list** to rescan and refresh state. Press `e` on a saved profile to rename it, `a` to toggle autoconnect, and Delete to remove it. Enter on **Import VPN profile** prompts for an OpenVPN `.ovpn` or WireGuard `wg-quick` `.conf` path; the app detects the format and imports it into NetworkManager. In Bluetooth, select **Scan for devices**, then Enter to pair or connect, `t` to trust, and Delete to forget a device. Pairing opens an in-app prompt where you can approve/reject confirmation codes or enter a PIN; Esc cancels pairing.
 
-In **Displays**, left and right immediately move an output in the desktop arrangement, cycle its supported resolution/refresh modes, or adjust its scale. `Ctrl+S` saves monitor profiles and writes persistent `hl.monitor(...)` rules for future logins.
+In **Displays**, left and right preview output placement, resolution, refresh rate, or scale for 15 seconds. Press Enter to keep the preview or Esc to restore the previous layout. Ctrl+S saves the accepted layout for future logins.
+
+In **Shortcuts**, press Enter on **Search shortcuts** to filter the live bindings by key, description, or action. Enter on **Add shortcut** accepts a chord and action such as `Super + F8 = exec kitty`. Also available are `workspace N`, `move N`, `fullscreen`, `float`, and `close`. You can edit or delete shortcuts created in the app. Existing Hyprland bindings are listed for reference.
+
+In **Window Rules**, select a running app and enter `float`, `fullscreen`, or `workspace N`. You can combine a mode and a workspace with a comma. Clear the field to remove the rule. Rules apply when the app opens a new window.
+
+In **Quickshell**, change bar position and scale per monitor, show or hide widgets, and set opacity, spacing, clock format, and notification preferences. Turn off **Enable TV mode** to disable both the bar action and the TV mode shortcut. Ctrl+S applies these preferences live with the matching Mocha Quickshell configuration.
+
+In **Appearance**, **Wallpaper status** reports the active wallpaper per output. **Show splash quotes** configures both Hyprland and Hyprpaper for the next session.
 
 Wallpaper images are discovered in `~/Pictures`, `~/Pictures/Wallpapers`, and `/usr/share/backgrounds`. Saving writes the wallpaper to `~/.config/hypr/hyprpaper.conf` and attempts to update the running Hyprpaper instance.
 
@@ -31,5 +39,3 @@ cargo build --release
 ## License
 
 GPL-3.0-only. See [LICENSE](LICENSE).
-
-In Displays, use **bar scale** to resize the Mocha Quickshell bar on a specific output in 5% steps. Press Ctrl+S to apply it. This requires the Mocha bar with per-output scale support. The adjacent **scale** control adjusts the whole display.

@@ -288,6 +288,8 @@ const WIDGET_OPTIONS: &[SettingOption] = &[
     SettingOption::toggle("keyboard", "Keyboard layout", false),
     SettingOption::toggle("notifications", "Notification history", false),
     SettingOption::toggle("idle_inhibitor", "Idle inhibitor", false),
+    SettingOption::toggle("system_updates", "System updates", false),
+    SettingOption::toggle("tailscale", "Tailscale", false),
 ];
 
 const TOUCHPAD_OPTIONS: &[SettingOption] = &[
@@ -975,6 +977,8 @@ impl App {
                     "keyboard" => "Shows the current keyboard layout · click cycles layouts",
                     "notifications" => "Shows unread notifications · click opens recent history",
                     "idle_inhibitor" => "Temporarily prevents automatic idle actions · click chooses a duration",
+                    "system_updates" => "Opens a terminal to review and install Arch package updates",
+                    "tailscale" => "Shows connection status · left-click online devices · right-click all devices",
                     _ => "Enter or ←/→ toggles · Ctrl+S applies",
                 };
                 item
@@ -3148,6 +3152,8 @@ fn default_panel() -> [Vec<String>; 3] {
             "keyboard",
             "notifications",
             "idle_inhibitor",
+            "system_updates",
+            "tailscale",
         ][..],
     ]
     .map(|zone| zone.iter().map(|widget| (*widget).into()).collect())

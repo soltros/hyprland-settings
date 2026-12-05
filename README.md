@@ -61,6 +61,8 @@ Enable a widget under **Quickshell Widgets**, arrange it under **Panel**, and pr
 | Keyboard layout | Shows the active layout on Hyprland's main keyboard. Click to cycle when multiple layouts are configured. |
 | Notification history | Shows an unread count and opens up to 50 recent notifications from the current Quickshell session, including those received during Do Not Disturb. Open the popup to mark them as read or choose **Clear** to empty the list. |
 | Idle inhibitor | Keeps the Wayland session awake for 15, 30, 60, or 120 minutes. The bar shows time remaining, and you can turn it off early. |
+| System updates | Opens your configured terminal with `sudo pacman -Syu` so you can review the package transaction. Shows a pending count when `checkupdates` from pacman-contrib is available. |
+| Tailscale | Shows the connection state. Left-click opens `tailscale status \| grep -v offline` and right-click opens `tailscale status` in your configured terminal. |
 
 ### Keep Mocha current
 

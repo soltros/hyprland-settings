@@ -20,7 +20,7 @@ In **Shortcuts**, press Enter on **Search shortcuts** to filter the live binding
 
 In **Window Rules**, select a running app and enter `float`, `fullscreen`, or `workspace N`. You can combine a mode and a workspace with a comma. Clear the field to remove the rule. Rules apply when the app opens a new window.
 
-In **Quickshell**, change bar position and scale per monitor, show or hide widgets, and set opacity, spacing, clock format, and notification preferences. Turn off **Enable TV mode** to disable both the bar action and the TV mode shortcut. Ctrl+S applies these preferences live with the matching Mocha Quickshell configuration.
+In **Quickshell**, change clock format, notification preferences, or TV mode. **Quickshell Widgets** shows or hides individual widgets, including optional uptime, root disk usage, and brightness. In **Panel**, use left/right to move a widget between the left, center, and right zones and `u`/`d` to reorder it within a zone. Panel also controls per-monitor position and scale, bar styling, and spacing. Ctrl+S applies your changes.
 
 In **Appearance**, **Wallpaper status** reports the active wallpaper per output. **Show splash quotes** configures both Hyprland and Hyprpaper for the next session.
 
@@ -32,9 +32,11 @@ Some settings require their usual system tools. The TUI reports when one is not 
 
 In **Profiles**, export the current app preferences to a new JSON file or import a profile from a trusted source. An export includes pending edits, shortcuts, startup commands, monitor preferences, and Quickshell preferences. An import loads preferences into the app for review. Press Ctrl+S to apply them. If connected display settings differ, the app previews the imported layout before saving. Desktop images, system settings, and credentials are managed separately.
 
-In **Quickshell**, **Bar corner radius** controls rounding on the bar background. Set it to 0 for square corners.
+In **Panel**, **Top corner radius** and **Bottom corner radius** round the two edges independently. Set either to 0 for square corners on that edge.
 
 In **Power**, pick a profile reported by Power Profiles Daemon (install `power-profiles-daemon` if the backend is missing). The battery-aware toggle is available when supported by the daemon. In **System**, edit the hostname, time zone, or automatic time synchronization with systemd. These controls apply after you confirm the individual action and authorize it with Polkit. The app uses the desktop authentication agent when available, with pkexec's terminal prompt as a fallback.
+
+In **Updates**, check Mocha's GitHub main branch, select **Install Mocha configuration**, and confirm with `y`. The first update backs up and replaces the managed Hyprland module and Quickshell components. Later updates merge nonconflicting edits and stop on conflicts. The app checks the selected commit and validates the Hyprland config before installing. Preferences, wallpapers, and system packages stay in place. Backups are under `$XDG_STATE_HOME/hyprland-settings/mocha-updates/backups` (normally `~/.local/state/hyprland-settings/mocha-updates/backups`).
 
 ## Build
 

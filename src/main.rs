@@ -1,3 +1,4 @@
+mod mocha_updates;
 mod system_settings;
 mod window_controls;
 
@@ -57,6 +58,15 @@ const CATEGORIES: &[(&str, &str)] = &[
         "Export and import Hyprland Settings preferences",
     ),
     ("System", "Hostname, time zone, and time synchronization"),
+    (
+        "Quickshell Widgets",
+        "Choose which widgets appear on the bar",
+    ),
+    (
+        "Panel",
+        "Arrange widgets and set bar placement and appearance",
+    ),
+    ("Updates", "Check and install Mocha configuration updates"),
 ];
 
 const MOCHA: Palette = Palette {
@@ -111,6 +121,7 @@ struct Settings {
     bar_scales: BTreeMap<String, u8>,
     shell: BTreeMap<String, u8>,
     bars: BTreeMap<String, String>,
+    panel: [Vec<String>; 3],
     notification_output: String,
     touchpad: BTreeMap<String, u8>,
     splash_quotes: bool,
@@ -150,6 +161,7 @@ impl Default for Settings {
             bar_scales: BTreeMap::new(),
             shell: BTreeMap::new(),
             bars: BTreeMap::new(),
+            panel: default_panel(),
             notification_output: String::new(),
             touchpad: BTreeMap::new(),
             splash_quotes: false,
@@ -231,6 +243,10 @@ const SHELL_OPTIONS: &[SettingOption] = &[
         step: 1,
         unit: " s",
     },
+    SettingOption::toggle("tv_enabled", "Enable TV mode", true),
+];
+
+const PANEL_OPTIONS: &[SettingOption] = &[
     SettingOption {
         key: "opacity",
         label: "Bar opacity",
@@ -249,27 +265,23 @@ const SHELL_OPTIONS: &[SettingOption] = &[
         step: 1,
         unit: " px",
     },
-    SettingOption {
-        key: "bar_rounding",
-        label: "Bar corner radius",
-        default: 0,
-        min: 0,
-        max: 24,
-        step: 1,
-        unit: " px",
-    },
-    SettingOption::toggle("workspaces", "Show workspaces", true),
-    SettingOption::toggle("window", "Show active window title", true),
-    SettingOption::toggle("tv_enabled", "Enable TV mode", true),
-    SettingOption::toggle("tv", "Show TV mode button", true),
-    SettingOption::toggle("media", "Show media", true),
-    SettingOption::toggle("tray", "Show system tray", true),
-    SettingOption::toggle("network", "Show network", true),
-    SettingOption::toggle("bluetooth", "Show Bluetooth", true),
-    SettingOption::toggle("status", "Show system status", true),
-    SettingOption::toggle("battery", "Show battery", true),
-    SettingOption::toggle("audio", "Show volume", true),
-    SettingOption::toggle("clock", "Show clock", true),
+];
+
+const WIDGET_OPTIONS: &[SettingOption] = &[
+    SettingOption::toggle("workspaces", "Workspaces", true),
+    SettingOption::toggle("window", "Active window title", true),
+    SettingOption::toggle("tv", "TV mode button", true),
+    SettingOption::toggle("media", "Media", true),
+    SettingOption::toggle("tray", "System tray", true),
+    SettingOption::toggle("network", "Network", true),
+    SettingOption::toggle("bluetooth", "Bluetooth", true),
+    SettingOption::toggle("status", "System status", true),
+    SettingOption::toggle("battery", "Battery", true),
+    SettingOption::toggle("audio", "Volume", true),
+    SettingOption::toggle("clock", "Clock", true),
+    SettingOption::toggle("uptime", "System uptime", false),
+    SettingOption::toggle("disk", "Root disk usage", false),
+    SettingOption::toggle("brightness", "Screen brightness", false),
 ];
 
 const TOUCHPAD_OPTIONS: &[SettingOption] = &[
@@ -351,6 +363,10 @@ enum Field {
     Hostname,
     Timezone,
     Ntp,
+    PanelWidget(&'static str),
+    ResetPanel,
+    CheckMochaUpdate,
+    InstallMochaUpdate,
     Info,
 }
 
@@ -472,6 +488,11 @@ enum PromptAction {
     ProfileRename(usize),
 }
 
+enum MochaUpdateResult {
+    Checked(String),
+    Installed(String, String),
+}
+
 struct App {
     settings: Settings,
     category: usize,
@@ -490,6 +511,11 @@ struct App {
     power_state: PowerState,
     system_state: SystemState,
     admin_change: Option<AdminChange>,
+    latest_mocha: Option<String>,
+    installed_mocha: Option<String>,
+    update_job: Option<Receiver<io::Result<MochaUpdateResult>>>,
+    confirm_mocha_update: bool,
+    installing_mocha: bool,
     monitors: Vec<MonitorInfo>,
     network: NetworkSnapshot,
     bluetooth: BluetoothSnapshot,
@@ -520,6 +546,11 @@ impl App {
             power_state: PowerState::default(),
             system_state: SystemState::default(),
             admin_change: None,
+            latest_mocha: None,
+            installed_mocha: mocha_updates::installed_revision(),
+            update_job: None,
+            confirm_mocha_update: false,
+            installing_mocha: false,
             monitors,
             network: read_network(),
             bluetooth: read_bluetooth(),
@@ -926,8 +957,89 @@ impl App {
                 row("Time zone", self.system_state.timezone.clone().unwrap_or_else(|| "Unavailable".into()), "Enter an IANA time zone such as America/Detroit", Field::Timezone),
                 row("Automatic time sync", self.system_state.ntp.map(on_off).unwrap_or_else(|| "Unavailable".into()), "Enter enables or disables network time synchronization", Field::Ntp),
             ],
+            20 => WIDGET_OPTIONS.iter().map(|&option| {
+                let mut item = option.row(&s.shell, Field::ShellOption(option));
+                item.help = match option.key {
+                    "uptime" => "Shows time since boot · Enter toggles · Ctrl+S applies",
+                    "disk" => "Shows root filesystem usage · Enter toggles · Ctrl+S applies",
+                    "brightness" => "Shows screen brightness and supports scrolling · Enter toggles",
+                    _ => "Enter or ←/→ toggles · Ctrl+S applies",
+                };
+                item
+            }).collect(),
+            21 => self.panel_rows(),
+            22 => vec![
+                row("Installed revision", self.installed_mocha.as_deref().map(mocha_updates::short_revision).unwrap_or("Not tracked yet").into(), "Revision last installed by this updater", Field::Info),
+                row("Check for Mocha updates", self.latest_mocha.as_deref().map(mocha_updates::short_revision).unwrap_or("GitHub · main").into(), "Enter checks the default Mocha branch", Field::CheckMochaUpdate),
+                row("Install Mocha configuration", "Hyprland and Quickshell".into(), "Enter reviews the checked commit before applying it", Field::InstallMochaUpdate),
+            ],
             _ => Vec::new(),
         }
+    }
+
+    fn start_mocha_update(&mut self, revision: Option<String>) {
+        if self.update_job.is_some() {
+            self.status = "A Mocha update operation is already running".into();
+            return;
+        }
+        self.installing_mocha = revision.is_some();
+        if !self.installing_mocha {
+            self.latest_mocha = None;
+        }
+        self.status = if self.installing_mocha {
+            "Installing Mocha configuration…"
+        } else {
+            "Checking GitHub for Mocha updates…"
+        }
+        .into();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.update_job = Some(receiver);
+        thread::spawn(move || {
+            let result = if let Some(revision) = revision {
+                mocha_updates::install(&revision)
+                    .map(|message| MochaUpdateResult::Installed(revision, message))
+            } else {
+                mocha_updates::latest_revision().map(MochaUpdateResult::Checked)
+            };
+            let _ = sender.send(result);
+        });
+    }
+
+    fn poll_mocha_update(&mut self) {
+        let Some(job) = &self.update_job else {
+            return;
+        };
+        let result = match job.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err(io::Error::other("Update worker stopped unexpectedly"))
+            }
+        };
+        self.update_job = None;
+        self.installing_mocha = false;
+        self.status = match result {
+            Ok(MochaUpdateResult::Checked(revision)) => {
+                let message = if self.installed_mocha.as_ref() == Some(&revision) {
+                    format!(
+                        "Mocha is up to date · {}",
+                        mocha_updates::short_revision(&revision)
+                    )
+                } else {
+                    format!(
+                        "Mocha {} is available · Select Install Mocha configuration",
+                        mocha_updates::short_revision(&revision)
+                    )
+                };
+                self.latest_mocha = Some(revision);
+                message
+            }
+            Ok(MochaUpdateResult::Installed(revision, message)) => {
+                self.installed_mocha = Some(revision);
+                message
+            }
+            Err(error) => format!("Mocha update: {error}"),
+        };
     }
 
     fn refresh_section(&mut self) {
@@ -1059,6 +1171,22 @@ impl App {
             "Choose a display for new popups",
             Field::NotificationOutput,
         )];
+        rows.extend(
+            SHELL_OPTIONS
+                .iter()
+                .map(|&option| option.row(&s.shell, Field::ShellOption(option))),
+        );
+        rows
+    }
+
+    fn panel_rows(&self) -> Vec<Row> {
+        let s = &self.settings;
+        let mut rows = vec![row(
+            "Reset layout",
+            "Left / center / right defaults".into(),
+            "Enter restores widget positions and order · Ctrl+S applies",
+            Field::ResetPanel,
+        )];
         for (index, monitor) in self.monitors.iter().enumerate() {
             let name = &monitor.profile.name;
             rows.push(row(
@@ -1075,11 +1203,81 @@ impl App {
             ));
         }
         rows.extend(
-            SHELL_OPTIONS
+            PANEL_OPTIONS
                 .iter()
                 .map(|&option| option.row(&s.shell, Field::ShellOption(option))),
         );
+        let legacy_radius = s.shell.get("bar_rounding").copied().unwrap_or(0).min(24);
+        for (key, label) in [
+            ("bar_rounding_top", "Top corner radius"),
+            ("bar_rounding_bottom", "Bottom corner radius"),
+        ] {
+            let option = SettingOption {
+                key,
+                label,
+                default: legacy_radius,
+                min: 0,
+                max: 24,
+                step: 1,
+                unit: " px",
+            };
+            rows.push(option.row(&s.shell, Field::ShellOption(option)));
+        }
+        for (zone, keys) in s.panel.iter().enumerate() {
+            for (position, key) in keys.iter().enumerate() {
+                if let Some(widget) = WIDGET_OPTIONS.iter().find(|widget| widget.key == key) {
+                    let shown = s.shell.get(key).copied().unwrap_or(widget.default) != 0;
+                    rows.push(row(
+                        widget.label,
+                        format!(
+                            "{} {}{}",
+                            ["Left", "Center", "Right"][zone],
+                            position + 1,
+                            if shown { "" } else { " · hidden" }
+                        ),
+                        "←/→ moves between zones · u/d reorders within zone · Ctrl+S applies",
+                        Field::PanelWidget(widget.key),
+                    ));
+                }
+            }
+        }
         rows
+    }
+
+    fn move_panel_widget(&mut self, key: &str, direction: i8, between_zones: bool) {
+        let Some((zone, position)) =
+            self.settings
+                .panel
+                .iter()
+                .enumerate()
+                .find_map(|(zone, keys)| {
+                    keys.iter()
+                        .position(|existing| existing == key)
+                        .map(|position| (zone, position))
+                })
+        else {
+            return;
+        };
+        if between_zones {
+            let target = (zone as i8 + direction).clamp(0, 2) as usize;
+            if target != zone {
+                let key = self.settings.panel[zone].remove(position);
+                self.settings.panel[target].push(key);
+            }
+        } else {
+            let keys = &mut self.settings.panel[zone];
+            let target = (position as isize + isize::from(direction))
+                .clamp(0, keys.len() as isize - 1) as usize;
+            keys.swap(position, target);
+        }
+        if let Some(index) = self
+            .rows()
+            .iter()
+            .position(|row| matches!(row.field, Field::PanelWidget(id) if id == key))
+        {
+            self.selected = index;
+        }
+        self.status = "Panel layout edited · Ctrl+S applies".into();
     }
 
     fn change_selected(&mut self, delta: i8) {
@@ -1087,6 +1285,10 @@ impl App {
             return;
         };
         match row.field {
+            Field::PanelWidget(key) => {
+                self.move_panel_widget(key, delta, true);
+                return;
+            }
             Field::MonitorPosition(index) => {
                 self.move_monitor(index, delta);
                 return;
@@ -1396,6 +1598,22 @@ impl App {
         };
         match row.field {
             Field::Wallpaper => self.open_picker(),
+            Field::CheckMochaUpdate => self.start_mocha_update(None),
+            Field::InstallMochaUpdate => {
+                if self.update_job.is_some() {
+                    self.status = "Wait for the current update operation".into();
+                } else if self.latest_mocha.is_none() {
+                    self.status = "Check GitHub for updates first".into();
+                } else if self.latest_mocha == self.installed_mocha {
+                    self.status = "Mocha is already up to date".into();
+                } else {
+                    self.confirm_mocha_update = true;
+                }
+            }
+            Field::ResetPanel => {
+                self.settings.panel = default_panel();
+                self.status = "Default panel layout staged · Ctrl+S applies".into();
+            }
             Field::ExportProfile | Field::ImportProfile => self.editing = Some(String::new()),
             Field::PowerProfile => {
                 if self.power_state.available.is_empty() {
@@ -2125,7 +2343,7 @@ fn main() -> io::Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
-                println!("Hyprland Settings — Cinnamon-inspired Ratatui settings center\n\nUsage: hyprland-settings [--section SECTION]\n\nSections: appearance, windows, workspaces, displays, keyboard, mouse, sound, power, preferred-apps, startup-apps, network, bluetooth, printers, accessibility, privacy, quickshell, shortcuts, window-rules, profiles, system");
+                println!("Hyprland Settings — Cinnamon-inspired Ratatui settings center\n\nUsage: hyprland-settings [--section SECTION]\n\nSections: appearance, windows, workspaces, displays, keyboard, mouse, sound, power, preferred-apps, startup-apps, network, bluetooth, printers, accessibility, privacy, quickshell, shortcuts, window-rules, profiles, system, quickshell-widgets, panel, updates");
                 return Ok(());
             }
             "--section" => {
@@ -2154,6 +2372,9 @@ fn main() -> io::Result<()> {
                     "window-rules" => 17,
                     "profiles" => 18,
                     "system" => 19,
+                    "quickshell-widgets" | "widgets" => 20,
+                    "panel" => 21,
+                    "updates" => 22,
                     _ => {
                         eprintln!("Unknown section: {section}\nTry --help");
                         std::process::exit(2);
@@ -2214,6 +2435,7 @@ fn apply_admin_change(terminal: &mut Tui, app: &mut App, change: AdminChange) ->
 
 fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
     loop {
+        app.poll_mocha_update();
         app.update_display_preview();
         app.poll_bluetooth_pairing();
         terminal.draw(|frame| draw(frame, app))?;
@@ -2221,6 +2443,23 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
             continue;
         }
         if let Event::Key(key) = event::read()? {
+            if app.installing_mocha {
+                continue;
+            }
+            if app.confirm_mocha_update {
+                match key.code {
+                    KeyCode::Char('y') => {
+                        app.confirm_mocha_update = false;
+                        app.start_mocha_update(app.latest_mocha.clone());
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') => {
+                        app.confirm_mocha_update = false;
+                        app.status = "Mocha update canceled".into();
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             if app.display_preview.is_some() {
                 match key.code {
                     KeyCode::Enter if key.kind == crossterm::event::KeyEventKind::Press => {
@@ -2349,6 +2588,18 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                     code: KeyCode::Char('l'),
                     ..
                 } => app.change_selected(1),
+                KeyEvent {
+                    code: KeyCode::Char(key @ ('u' | 'd')),
+                    ..
+                } if app.category == 21 => {
+                    if let Some(Row {
+                        field: Field::PanelWidget(widget),
+                        ..
+                    }) = app.rows().get(app.selected)
+                    {
+                        app.move_panel_widget(widget, if key == 'u' { -1 } else { 1 }, false);
+                    }
+                }
                 KeyEvent {
                     code: KeyCode::Char('w'),
                     ..
@@ -2513,6 +2764,22 @@ fn draw(frame: &mut Frame, app: &App) {
     }
     if app.editing.is_some() {
         draw_edit(frame, app);
+    }
+    if app.confirm_mocha_update {
+        let area = centered(frame.area(), 69, 11);
+        let revision = app
+            .latest_mocha
+            .as_deref()
+            .map(mocha_updates::short_revision)
+            .unwrap_or("");
+        frame.render_widget(Clear, area);
+        frame.render_widget(
+            Paragraph::new(format!("Install Mocha {revision} from GitHub?\n\nUpdates the managed Hyprland module and Quickshell files. The first update backs up and replaces those files. Later updates merge local edits. Personal settings and wallpapers are kept.\n\nY installs · Esc cancels"))
+                .wrap(Wrap { trim: true })
+                .block(Block::default().title(" Mocha configuration update ").borders(Borders::ALL))
+                .style(Style::default().bg(MOCHA.mantle).fg(MOCHA.text)),
+            area,
+        );
     }
     if let Some(change) = &app.admin_change {
         let area = centered(frame.area(), 66, 7);
@@ -2842,15 +3109,53 @@ fn import_profile(path: &Path) -> io::Result<Settings> {
             format!("Unsupported profile version {}", profile.version),
         ));
     }
-    Ok(profile.settings)
+    let mut settings = profile.settings;
+    normalize_panel(&mut settings);
+    Ok(settings)
+}
+
+fn default_panel() -> [Vec<String>; 3] {
+    [
+        &["workspaces", "window"][..],
+        &["clock"][..],
+        &[
+            "tv",
+            "media",
+            "tray",
+            "network",
+            "bluetooth",
+            "status",
+            "battery",
+            "audio",
+            "uptime",
+            "disk",
+            "brightness",
+        ][..],
+    ]
+    .map(|zone| zone.iter().map(|widget| (*widget).into()).collect())
+}
+
+fn normalize_panel(settings: &mut Settings) {
+    let defaults = default_panel();
+    let mut seen = std::collections::BTreeSet::new();
+    for zone in &mut settings.panel {
+        zone.retain(|key| {
+            defaults.iter().any(|zone| zone.contains(key)) && seen.insert(key.clone())
+        });
+    }
+    for (zone, defaults) in settings.panel.iter_mut().zip(defaults) {
+        zone.extend(defaults.into_iter().filter(|key| !seen.contains(key)));
+    }
 }
 
 fn load_settings() -> Settings {
     let path = settings_path();
-    fs::read(path)
+    let mut settings = fs::read(path)
         .ok()
         .and_then(|data| serde_json::from_slice(&data).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    normalize_panel(&mut settings);
+    settings
 }
 
 fn save_settings(settings: &Settings) -> io::Result<PathBuf> {

@@ -46,7 +46,7 @@ Each section uses its installed backend. Network needs NetworkManager and OpenVP
 ## Mocha Hyperland integration
 
 - **Quickshell** controls 12- or 24-hour time, date and seconds visibility, Do Not Disturb, notification duration and target display, and TV mode. TV mode can switch the display setup and launch Steam Big Picture. It can also be disabled independently of its bar button.
-- **Quickshell Widgets** enables or disables workspaces, active window title, clock, TV mode, media, tray, network, Bluetooth, CPU and memory, battery, and volume. Optional uptime, root disk use, and screen brightness widgets start disabled. Scroll on the brightness widget to adjust it.
+- **Quickshell Widgets** enables or disables workspaces, active window title, clock, TV mode, media, tray, network, Bluetooth, CPU and memory, battery, volume, and optional app menu/session, show desktop, clipboard/QR, weather, VPN, Tailscale, and more. Set the weather city in **Quickshell → Weather location**.
 - **Panel** moves widgets between the left, center, and right zones with **← / →**. Use **u** and **d** to reorder within a zone. Set each display's bar to Top, Bottom, Left, Right, or Hidden. Side panels stack the same three widget zones in a compact vertical dock. You can also adjust bar scale independently of display scale, set opacity and widget spacing, and round the top and bottom edges independently. **Ctrl+S** applies changes to the running Mocha bar.
 
 ### Optional Quickshell widgets
@@ -57,12 +57,18 @@ Enable a widget under **Quickshell Widgets**, arrange it under **Panel**, and pr
 | --- | --- |
 | Power profile | Shows the current Power Profiles Daemon mode. Click to open Power settings. |
 | Microphone | Shows the default PipeWire source and its mute state. Click to toggle mute. |
-| VPN | Shows active NetworkManager VPN and WireGuard profiles. Hover for their names or click to open Network settings. |
+| VPN | Lists imported NetworkManager VPN and WireGuard profiles and connects or disconnects them from the popup. |
 | Keyboard layout | Shows the active layout on Hyprland's main keyboard. Click to cycle when multiple layouts are configured. |
 | Notification history | Shows an unread count and opens up to 50 recent notifications from the current Quickshell session, including those received during Do Not Disturb. Open the popup to mark them as read or choose **Clear** to empty the list. |
 | Idle inhibitor | Keeps the Wayland session awake for 15, 30, 60, or 120 minutes. The bar shows time remaining, and you can turn it off early. |
-| System updates | Opens your configured terminal with `sudo pacman -Syu` so you can review the package transaction. Shows a pending count when `checkupdates` from pacman-contrib is available. |
+| System updates | Opens your configured terminal to update Arch packages with Pacman and then update installed Flatpaks. Shows a pending Arch package count when `checkupdates` from pacman-contrib is available. |
 | Tailscale | Shows the connection state. Left-click opens `tailscale status \| grep -v offline` and right-click opens `tailscale status` in your configured terminal. |
+| Show desktop | Moves mapped windows to a named special workspace and restores them on the next click. |
+| Applications and session menu | Searches installed desktop applications independently of fuzzel and provides lock, suspend, logout, and confirmed shutdown actions. |
+| Clipboard and QR tools | Records text clipboard history with cliphist, copies selected entries, and can display QR codes for entries. |
+| Weather | Shows a compact Open-Meteo forecast card with current conditions and a two-day glimpse. Configure its city in **Quickshell → Weather location**. |
+
+The VPN widget lists saved NetworkManager VPN and WireGuard profiles and connects or disconnects them directly. The Tailscale widget adds file send and receive actions while keeping its status clicks. System updates runs Pacman first and then updates installed Flatpaks. Clipboard tools use cliphist, wl-clipboard, and qrencode; the installer includes these packages.
 
 ### Keep Mocha current
 

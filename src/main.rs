@@ -123,6 +123,7 @@ struct Settings {
     bars: BTreeMap<String, String>,
     panel: [Vec<String>; 3],
     notification_output: String,
+    weather_location: String,
     touchpad: BTreeMap<String, u8>,
     splash_quotes: bool,
     shortcuts: BTreeMap<String, String>,
@@ -163,6 +164,7 @@ impl Default for Settings {
             bars: BTreeMap::new(),
             panel: default_panel(),
             notification_output: String::new(),
+            weather_location: String::new(),
             touchpad: BTreeMap::new(),
             splash_quotes: false,
             shortcuts: BTreeMap::new(),
@@ -290,6 +292,10 @@ const WIDGET_OPTIONS: &[SettingOption] = &[
     SettingOption::toggle("idle_inhibitor", "Idle inhibitor", false),
     SettingOption::toggle("system_updates", "System updates", false),
     SettingOption::toggle("tailscale", "Tailscale", false),
+    SettingOption::toggle("show_desktop", "Show desktop", false),
+    SettingOption::toggle("app_menu", "Applications and session menu", false),
+    SettingOption::toggle("clipboard", "Clipboard and QR tools", false),
+    SettingOption::toggle("weather", "Weather", false),
 ];
 
 const TOUCHPAD_OPTIONS: &[SettingOption] = &[
@@ -357,6 +363,7 @@ enum Field {
     TouchpadOption(SettingOption),
     BarPlacement(usize),
     NotificationOutput,
+    WeatherLocation,
     SplashQuotes,
     WallpaperStatus,
     ShortcutSearch,
@@ -977,8 +984,12 @@ impl App {
                     "keyboard" => "Shows the current keyboard layout · click cycles layouts",
                     "notifications" => "Shows unread notifications · click opens recent history",
                     "idle_inhibitor" => "Temporarily prevents automatic idle actions · click chooses a duration",
-                    "system_updates" => "Opens a terminal to review and install Arch package updates",
-                    "tailscale" => "Shows connection status · left-click online devices · right-click all devices",
+                    "system_updates" => "Opens a terminal to update Arch packages and installed Flatpaks",
+                    "tailscale" => "Left/right-click for device status · use the send icon for file transfers",
+                    "show_desktop" => "Toggle the current windows out of view and restore them",
+                    "app_menu" => "Search installed apps and open session actions",
+                    "clipboard" => "Browse clipboard history and optionally create QR codes",
+                    "weather" => "Open-Meteo forecast · set a city under Quickshell → Weather location",
                     _ => "Enter or ←/→ toggles · Ctrl+S applies",
                 };
                 item
@@ -1187,6 +1198,12 @@ impl App {
             "Choose a display for new popups",
             Field::NotificationOutput,
         )];
+        rows.push(row(
+            "Weather location",
+            if s.weather_location.is_empty() { "Not set".into() } else { s.weather_location.clone() },
+            "City or town used by the Open-Meteo weather widget; press e to edit",
+            Field::WeatherLocation,
+        ));
         rows.extend(
             SHELL_OPTIONS
                 .iter()
@@ -1689,6 +1706,7 @@ impl App {
             }
             Field::FontName => self.editing = Some(self.settings.font_name.clone()),
             Field::Terminal => self.editing = Some(self.settings.terminal.clone()),
+            Field::WeatherLocation => self.editing = Some(self.settings.weather_location.clone()),
             Field::FileManager => self.editing = Some(self.settings.file_manager.clone()),
             Field::Launcher => self.editing = Some(self.settings.launcher.clone()),
             Field::KeyboardLayout => self.editing = Some(self.settings.keyboard_layout.clone()),
@@ -1868,6 +1886,7 @@ impl App {
                 self.selected = 0;
             }
             Field::Terminal => self.settings.terminal = value,
+            Field::WeatherLocation => self.settings.weather_location = value,
             Field::FileManager => self.settings.file_manager = value,
             Field::Launcher => self.settings.launcher = value,
             Field::KeyboardLayout => self.settings.keyboard_layout = value,
@@ -3154,6 +3173,10 @@ fn default_panel() -> [Vec<String>; 3] {
             "idle_inhibitor",
             "system_updates",
             "tailscale",
+            "show_desktop",
+            "app_menu",
+            "clipboard",
+            "weather",
         ][..],
     ]
     .map(|zone| zone.iter().map(|widget| (*widget).into()).collect())

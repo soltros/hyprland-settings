@@ -17,6 +17,17 @@ const HYPRLAND_ASSET: &str = "arch-post-installer/assets/mocha/soltros.lua";
 struct Installed {
     revision: String,
     upstream: BTreeMap<String, String>,
+    #[serde(default)]
+    rollback: Option<RollbackRecord>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct RollbackRecord {
+    archive: String,
+    previous_revision: String,
+    previous_upstream: BTreeMap<String, String>,
+    present: Vec<String>,
+    managed: Vec<String>,
 }
 
 struct Scratch(PathBuf);
@@ -47,10 +58,37 @@ fn update_dir() -> PathBuf {
 
 fn read_installed(state: &Path) -> io::Result<Installed> {
     match fs::read(state.join("installed.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Ok(bytes) => {
+            let installed: Installed = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            if installed
+                .upstream
+                .keys()
+                .any(|name| !valid_asset_name(name))
+                || installed.rollback.as_ref().is_some_and(|record| {
+                    record.managed.iter().any(|name| !valid_asset_name(name))
+                        || record.present.iter().any(|path| {
+                            !(path.starts_with("hypr/") || path.starts_with("quickshell/"))
+                                || path.contains("..")
+                        })
+                })
+            {
+                return Err(io::Error::other(
+                    "Invalid managed paths in Mocha updater state",
+                ));
+            }
+            Ok(installed)
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Installed::default()),
         Err(error) => Err(error),
     }
+}
+
+fn valid_asset_name(name: &str) -> bool {
+    name == "soltros.lua"
+        || (name.ends_with(".qml")
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')))
 }
 
 pub fn installed_revision() -> Option<String> {
@@ -58,6 +96,136 @@ pub fn installed_revision() -> Option<String> {
         .ok()
         .map(|record| record.revision)
         .filter(|revision| !revision.is_empty())
+}
+
+pub fn rollback_available() -> bool {
+    read_installed(&update_dir())
+        .ok()
+        .and_then(|record| record.rollback)
+        .is_some()
+}
+
+pub fn revert_last_install() -> io::Result<String> {
+    let state = update_dir();
+    let mut installed = read_installed(&state)?;
+    let rollback = installed
+        .rollback
+        .clone()
+        .ok_or_else(|| io::Error::other("No Mocha update backup is available"))?;
+    let relative = Path::new(&rollback.archive);
+    if relative.components().count() != 2
+        || relative
+            .components()
+            .next()
+            .is_none_or(|part| part.as_os_str() != "backups")
+        || !relative
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(".tar.gz"))
+    {
+        return Err(io::Error::other(
+            "Invalid Mocha backup path in update state",
+        ));
+    }
+    let archive = state.join(relative);
+    let shell = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| super::home_dir().join(".local/share"))
+        .join("hyprshell/quickshell");
+    let hypr = super::hypr_dir();
+    let tar_list = checked(
+        Command::new("tar").args(["-tzf"]).arg(&archive).output()?,
+        "reading Mocha backup",
+    )?;
+    let listing = String::from_utf8_lossy(&tar_list.stdout);
+    for member in &rollback.present {
+        if !listing
+            .lines()
+            .any(|entry| entry == member || entry == &format!("./{member}"))
+        {
+            return Err(io::Error::other("Mocha backup archive is incomplete"));
+        }
+    }
+    let mut snapshot = Vec::new();
+    for name in &rollback.managed {
+        let dest = if name == "soltros.lua" {
+            hypr.join(name)
+        } else {
+            shell.join(name)
+        };
+        snapshot.push((name.clone(), dest.clone(), read_config(&dest)?));
+    }
+    let live = env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|value| !value.is_empty());
+    let restore_result = (|| -> io::Result<()> {
+        for (name, dest, _) in &snapshot {
+            if rollback
+                .present
+                .iter()
+                .any(|entry| entry.ends_with(&format!("/{name}")))
+            {
+                let member = if name == "soltros.lua" {
+                    format!("hypr/{name}")
+                } else {
+                    format!("quickshell/{name}")
+                };
+                let output = checked(
+                    Command::new("tar")
+                        .args(["-xOzf"])
+                        .arg(&archive)
+                        .arg(&member)
+                        .output()?,
+                    "reading file from Mocha backup",
+                )?;
+                super::atomic_write(dest, &output.stdout)?;
+            } else if read_config(dest)?.is_some() {
+                fs::remove_file(dest)?;
+            }
+        }
+        if live {
+            super::hyprctl_checked(&["reload"])?;
+            let errors = super::hyprctl_checked(&["configerrors"])?;
+            if !errors.is_empty() {
+                return Err(io::Error::other(errors));
+            }
+        }
+        installed.revision = rollback.previous_revision.clone();
+        installed.upstream = rollback.previous_upstream.clone();
+        installed.rollback = None;
+        let bytes = serde_json::to_vec(&installed).map_err(io::Error::other)?;
+        super::atomic_write(&state.join("installed.json"), &bytes)?;
+        Ok(())
+    })();
+    if let Err(error) = restore_result {
+        let mut failures = Vec::new();
+        for (_, dest, content) in snapshot.iter().rev() {
+            let result = match content {
+                Some(content) => super::atomic_write(dest, content.as_bytes()),
+                None => fs::remove_file(dest).or_else(|err| {
+                    if err.kind() == io::ErrorKind::NotFound {
+                        Ok(())
+                    } else {
+                        Err(err)
+                    }
+                }),
+            };
+            if let Err(err) = result {
+                failures.push(format!("{}: {err}", dest.display()));
+            }
+        }
+        if live {
+            let _ = super::hyprctl_checked(&["reload"]);
+        }
+        return if failures.is_empty() {
+            Err(io::Error::other(format!(
+                "Revert canceled; current files restored: {error}"
+            )))
+        } else {
+            Err(io::Error::other(format!(
+                "{error} · recovery failed: {}",
+                failures.join(", ")
+            )))
+        };
+    }
+    Ok(format!("Reverted Mocha update using {}", archive.display()))
 }
 
 pub fn install(revision: &str) -> io::Result<String> {
@@ -125,29 +293,38 @@ fn install_from(
 
     let installed = read_installed(state)?;
     let upstream = fetch_assets(&repo)?;
-    let backup = state.join("backups").join(stamp.to_string());
+    let backup = state.join("backups").join(format!("{stamp}.tar.gz"));
     let mut changes = Vec::new();
-    for (name, next) in &upstream {
+    let mut managed = installed.upstream.keys().cloned().collect::<Vec<_>>();
+    managed.extend(upstream.keys().cloned());
+    managed.sort();
+    managed.dedup();
+    let mut present = Vec::new();
+    let backup_stage = stage.0.join("backup");
+    fs::create_dir_all(backup_stage.join("hypr"))?;
+    fs::create_dir_all(backup_stage.join("quickshell"))?;
+    for name in &managed {
         let dest = if name == "soltros.lua" {
             hypr.join(name)
         } else {
             shell.join(name)
         };
         let previous = read_config(&dest)?;
-        let mut text = next.clone();
-        if let Some(current) = &previous {
-            if let Some(base) = installed.upstream.get(name) {
-                if base != current && current != next {
-                    text = merge_file(&stage.0, name, current, base, next)?;
-                }
-            }
-            if name == "soltros.lua" {
-                text = preserve_preferred_bindings(&text, current);
-            }
+        if let Some(value) = &previous {
+            let relative = if name == "soltros.lua" {
+                format!("hypr/{name}")
+            } else {
+                format!("quickshell/{name}")
+            };
+            fs::write(backup_stage.join(&relative), value)?;
+            present.push(relative);
         }
-        if name == "soltros.lua" {
+        if *name == "soltros.lua" {
+            let Some(text) = upstream.get(name) else {
+                continue;
+            };
             let verifying = stage.0.join("soltros.lua");
-            fs::write(&verifying, &text)?;
+            fs::write(&verifying, text)?;
             let runtime = stage.0.join("runtime");
             fs::create_dir(&runtime)?;
             let output = checked(
@@ -164,22 +341,29 @@ fn install_from(
                 ));
             }
         }
-        if previous.as_ref() != Some(&text) {
-            changes.push((dest, previous, text));
+        if let Some(text) = upstream.get(name) {
+            if previous.as_deref() != Some(text.as_str()) {
+                changes.push((dest, previous, Some(text.clone())));
+            }
+        } else if previous.is_some() {
+            changes.push((dest, previous, None));
         }
     }
 
+    fs::create_dir_all(backup.parent().expect("backup parent"))?;
+    checked(
+        Command::new("tar")
+            .args(["-czf"])
+            .arg(&backup)
+            .arg("-C")
+            .arg(&backup_stage)
+            .arg(".")
+            .output()?,
+        "creating Mocha backup",
+    )?;
+
     // Install components before updating the bar that references them.
     changes.sort_by_key(|(path, _, _)| path.file_name().is_some_and(|name| name == "Bar.qml"));
-    for (dest, previous, _) in &changes {
-        if let Some(previous) = previous {
-            fs::create_dir_all(&backup)?;
-            fs::write(
-                backup.join(dest.file_name().expect("managed config filename")),
-                previous,
-            )?;
-        }
-    }
     let live = env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|value| !value.is_empty());
     let mut applied = 0;
     let result = (|| -> io::Result<()> {
@@ -190,7 +374,11 @@ fn install_from(
                     dest.display()
                 )));
             }
-            super::atomic_write(dest, text.as_bytes())?;
+            if let Some(text) = text {
+                super::atomic_write(dest, text.as_bytes())?;
+            } else {
+                fs::remove_file(dest)?;
+            }
             applied += 1;
         }
         if live && applied > 0 {
@@ -203,6 +391,13 @@ fn install_from(
         let record = Installed {
             revision: revision.into(),
             upstream,
+            rollback: Some(RollbackRecord {
+                archive: format!("backups/{}.tar.gz", stamp),
+                previous_revision: installed.revision.clone(),
+                previous_upstream: installed.upstream.clone(),
+                present,
+                managed,
+            }),
         };
         let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
         super::atomic_write(&state.join("installed.json"), &bytes)?;
@@ -239,7 +434,7 @@ fn install_from(
         "Installed Mocha {} · {applied} config files changed",
         short_revision(revision)
     );
-    if backup.is_dir() {
+    if backup.is_file() {
         message.push_str(&format!(" · Backup in {}", backup.display()));
     }
     if !live && applied > 0 {
@@ -305,42 +500,6 @@ fn fetch_assets(repo: &Path) -> io::Result<BTreeMap<String, String>> {
         return Err(io::Error::other("The checked Mocha commit does not publish the configuration assets required by this updater"));
     }
     Ok(files)
-}
-
-fn merge_file(
-    stage: &Path,
-    name: &str,
-    current: &str,
-    base: &str,
-    next: &str,
-) -> io::Result<String> {
-    for (file, value) in [("current", current), ("base", base), ("next", next)] {
-        fs::write(stage.join(file), value)?;
-    }
-    git(
-        Some(stage),
-        &["merge-file", "--stdout", "current", "base", "next"],
-    )
-    .map_err(|_| {
-        io::Error::other(format!(
-            "Local edits conflict with the Mocha update in {name}. No files changed."
-        ))
-    })
-}
-
-fn preserve_preferred_bindings(next: &str, current: &str) -> String {
-    ["RETURN", "SPACE", "E"]
-        .iter()
-        .fold(next.to_owned(), |text, key| {
-            let prefix = format!("hl.bind(mod .. \" + {key}\", hl.dsp.exec_cmd(");
-            match (
-                current.lines().find(|line| line.starts_with(&prefix)),
-                text.lines().find(|line| line.starts_with(&prefix)),
-            ) {
-                (Some(current), Some(upstream)) => text.replacen(upstream, current, 1),
-                _ => text,
-            }
-        })
 }
 
 pub fn short_revision(revision: &str) -> &str {

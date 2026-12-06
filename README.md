@@ -47,6 +47,7 @@ Each section uses its installed backend. Network needs NetworkManager and OpenVP
 
 - **Quickshell** controls 12- or 24-hour time, date and seconds visibility, Do Not Disturb, notification duration and target display, and TV mode. TV mode can switch the display setup and launch Steam Big Picture. It can also be disabled independently of its bar button.
 - **Quickshell Widgets** enables or disables workspaces, active window title, clock, TV mode, media, tray, network, Bluetooth, CPU and memory, battery, volume, and optional app menu/session, show desktop, clipboard/QR, weather, VPN, Tailscale, and more. Set the weather city in **Quickshell → Weather location**.
+- The system tray can show icons inline, group them into a click-to-open drawer, or be hidden. The existing **System tray** widget toggle can also disable it completely.
 - **Panels** supports multiple independent panels. Create empty panels, clone an existing layout, enable or disable each panel, choose its display and edge, set length and thickness, and select always visible, auto-hide, or intellihide behavior. Add and remove widgets per panel, arrange them across left, center, and right zones with **← / →**, and reorder with **u / d**. **Ctrl+S** saves panel profiles and applies them to the running Mocha bar.
 
 ### Optional Quickshell widgets
@@ -74,7 +75,7 @@ The VPN widget lists saved NetworkManager VPN and WireGuard profiles and connect
 
 Open **Updates**, choose **Check for Mocha updates**, then select **Install Mocha configuration** and confirm with **y**. The updater fetches the checked commit from Mocha's GitHub `main` branch and validates the Hyprland Lua before installing. It requires an existing Mocha installation and a published commit containing the update assets.
 
-The first update backs up and replaces the managed Hyprland module and Quickshell components. Later updates merge nonconflicting local edits and stop on conflicts. A failed Hyprland reload restores the previous files. Personal settings, wallpaper, and system packages stay in place. Update backups are stored under `$XDG_STATE_HOME/hyprland-settings/mocha-updates/backups`, normally `~/.local/state/hyprland-settings/mocha-updates/backups`.
+Each update writes the current managed Hyprland module and Quickshell components to a timestamped `.tar.gz`, then cleanly installs the checked repository versions. Local edits to managed files are replaced; personal settings, wallpaper, and system packages stay in place. Use **Revert last Mocha update** to restore the archive if there is an issue. A failed Hyprland reload automatically restores the prior files. Archives are stored under `$XDG_STATE_HOME/hyprland-settings/mocha-updates/backups`, normally `~/.local/state/hyprland-settings/mocha-updates/backups`.
 
 ## Profiles and configuration files
 

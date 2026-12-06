@@ -253,6 +253,11 @@ impl SettingOption {
             }
         } else if self.key == "notification_seconds" && value == 0 {
             "App default".into()
+        } else if self.key == "tray_mode" {
+            ["Inline", "Drawer", "Hidden"]
+                .get(value as usize)
+                .unwrap_or(&"Inline")
+                .to_string()
         } else if self.max == 1 {
             on_off(value != 0)
         } else {
@@ -292,6 +297,15 @@ const SHELL_OPTIONS: &[SettingOption] = &[
         unit: " s",
     },
     SettingOption::toggle("tv_enabled", "Enable TV mode", true),
+    SettingOption {
+        key: "tray_mode",
+        label: "System tray display",
+        default: 0,
+        min: 0,
+        max: 2,
+        step: 1,
+        unit: "",
+    },
 ];
 
 const PANEL_OPTIONS: &[SettingOption] = &[
@@ -438,6 +452,7 @@ enum Field {
     ResetPanel,
     CheckMochaUpdate,
     InstallMochaUpdate,
+    RevertMochaUpdate,
     Info,
 }
 
@@ -562,6 +577,7 @@ enum PromptAction {
 enum MochaUpdateResult {
     Checked(String),
     Installed(String, String),
+    Reverted(String),
 }
 
 struct App {
@@ -586,6 +602,7 @@ struct App {
     installed_mocha: Option<String>,
     update_job: Option<Receiver<io::Result<MochaUpdateResult>>>,
     confirm_mocha_update: bool,
+    confirm_mocha_revert: bool,
     installing_mocha: bool,
     monitors: Vec<MonitorInfo>,
     network: NetworkSnapshot,
@@ -621,6 +638,7 @@ impl App {
             installed_mocha: mocha_updates::installed_revision(),
             update_job: None,
             confirm_mocha_update: false,
+            confirm_mocha_revert: false,
             installing_mocha: false,
             monitors,
             network: read_network(),
@@ -1042,6 +1060,7 @@ impl App {
                     "idle_inhibitor" => "Temporarily prevents automatic idle actions · click chooses a duration",
                     "system_updates" => "Opens a terminal to update Arch packages and installed Flatpaks",
                     "tailscale" => "Left/right-click for device status · use the send icon for file transfers",
+                    "tray" => "Inline, group into a drawer, or hide tray icons · Ctrl+S applies",
                     "show_desktop" => "Toggle the current windows out of view and restore them",
                     "app_menu" => "Search installed apps and open session actions",
                     "clipboard" => "Browse clipboard history and optionally create QR codes",
@@ -1055,6 +1074,7 @@ impl App {
                 row("Installed revision", self.installed_mocha.as_deref().map(mocha_updates::short_revision).unwrap_or("Not tracked yet").into(), "Revision last installed by this updater", Field::Info),
                 row("Check for Mocha updates", self.latest_mocha.as_deref().map(mocha_updates::short_revision).unwrap_or("GitHub · main").into(), "Enter checks the default Mocha branch", Field::CheckMochaUpdate),
                 row("Install Mocha configuration", "Hyprland and Quickshell".into(), "Enter reviews the checked commit before applying it", Field::InstallMochaUpdate),
+                row("Revert last Mocha update", if mocha_updates::rollback_available() { "Backup archive available" } else { "No backup available" }.into(), "Restore managed config files from the previous update archive", Field::RevertMochaUpdate),
             ],
             _ => Vec::new(),
         }
@@ -1084,6 +1104,21 @@ impl App {
             } else {
                 mocha_updates::latest_revision().map(MochaUpdateResult::Checked)
             };
+            let _ = sender.send(result);
+        });
+    }
+
+    fn start_mocha_revert(&mut self) {
+        if self.update_job.is_some() {
+            self.status = "A Mocha update operation is already running".into();
+            return;
+        }
+        self.installing_mocha = true;
+        self.status = "Reverting the last Mocha update…".into();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.update_job = Some(receiver);
+        thread::spawn(move || {
+            let result = mocha_updates::revert_last_install().map(MochaUpdateResult::Reverted);
             let _ = sender.send(result);
         });
     }
@@ -1119,6 +1154,10 @@ impl App {
             }
             Ok(MochaUpdateResult::Installed(revision, message)) => {
                 self.installed_mocha = Some(revision);
+                message
+            }
+            Ok(MochaUpdateResult::Reverted(message)) => {
+                self.installed_mocha = mocha_updates::installed_revision();
                 message
             }
             Err(error) => format!("Mocha update: {error}"),
@@ -1835,6 +1874,15 @@ impl App {
                     self.confirm_mocha_update = true;
                 }
             }
+            Field::RevertMochaUpdate => {
+                if self.update_job.is_some() {
+                    self.status = "Wait for the current update operation".into();
+                } else if mocha_updates::rollback_available() {
+                    self.confirm_mocha_revert = true;
+                } else {
+                    self.status = "No Mocha update backup is available".into();
+                }
+            }
             Field::ResetPanel => {
                 self.settings.panels = vec![PanelConfig::default_main()];
                 self.settings.panel = [Vec::new(), Vec::new(), Vec::new()];
@@ -2157,6 +2205,7 @@ impl App {
             return;
         }
         self.persist_monitor_profiles();
+        normalize_panel(&mut self.settings);
         match save_settings(&self.settings) {
             Ok(path) => match apply_settings(&self.settings) {
                 Ok(message) => self.status = format!("Saved {} · {}", path.display(), message),
@@ -2704,6 +2753,20 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                 }
                 continue;
             }
+            if app.confirm_mocha_revert {
+                match key.code {
+                    KeyCode::Char('y') => {
+                        app.confirm_mocha_revert = false;
+                        app.start_mocha_revert();
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') => {
+                        app.confirm_mocha_revert = false;
+                        app.status = "Mocha revert canceled".into();
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             if app.display_preview.is_some() {
                 match key.code {
                     KeyCode::Enter if key.kind == crossterm::event::KeyEventKind::Press => {
@@ -3018,9 +3081,20 @@ fn draw(frame: &mut Frame, app: &App) {
             .unwrap_or("");
         frame.render_widget(Clear, area);
         frame.render_widget(
-            Paragraph::new(format!("Install Mocha {revision} from GitHub?\n\nUpdates the managed Hyprland module and Quickshell files. The first update backs up and replaces those files. Later updates merge local edits. Personal settings and wallpapers are kept.\n\nY installs · Esc cancels"))
+            Paragraph::new(format!("Install Mocha {revision} from GitHub?\n\nCurrent managed files are saved to a timestamped tar.gz archive, then replaced with a clean copy. Local edits to those files are replaced but can be restored with Revert last Mocha update. Personal settings and wallpapers are kept.\n\nY installs · Esc cancels"))
                 .wrap(Wrap { trim: true })
                 .block(Block::default().title(" Mocha configuration update ").borders(Borders::ALL))
+                .style(Style::default().bg(MOCHA.mantle).fg(MOCHA.text)),
+            area,
+        );
+    }
+    if app.confirm_mocha_revert {
+        let area = centered(frame.area(), 66, 8);
+        frame.render_widget(Clear, area);
+        frame.render_widget(
+            Paragraph::new("Restore the managed Hyprland and Quickshell files from the last update backup? This replaces the current managed files.\n\nY reverts · Esc cancels")
+                .wrap(Wrap { trim: true })
+                .block(Block::default().title(" Revert Mocha update ").borders(Borders::ALL))
                 .style(Style::default().bg(MOCHA.mantle).fg(MOCHA.text)),
             area,
         );
@@ -3423,7 +3497,11 @@ fn normalize_panel(settings: &mut Settings) {
             zone.retain(|key| valid_widgets.contains(key.as_str()) && seen.insert(key.clone()));
         }
     }
-    settings.panel = [Vec::new(), Vec::new(), Vec::new()];
+    settings.panel = settings
+        .panels
+        .first()
+        .map(|panel| panel.widgets.clone())
+        .unwrap_or_default();
 }
 
 fn migrate_legacy_panels(settings: &Settings) -> Vec<PanelConfig> {

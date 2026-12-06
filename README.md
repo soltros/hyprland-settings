@@ -46,9 +46,9 @@ Each section uses its installed backend. Network needs NetworkManager and OpenVP
 ## Mocha Hyperland integration
 
 - **Quickshell** controls 12- or 24-hour time, date and seconds visibility, Do Not Disturb, notification duration and target display, and TV mode. TV mode can switch the display setup and launch Steam Big Picture. It can also be disabled independently of its bar button.
-- **Quickshell Widgets** enables or disables workspaces, active window title, clock, TV mode, media, tray, network, Bluetooth, CPU and memory, battery, volume, and optional app menu/session, show desktop, clipboard/QR, weather, VPN, Tailscale, and more. Set the weather city in **Quickshell → Weather location**.
+- **Quickshell Widgets** enables or disables workspaces, active window title, clock, TV mode, media, tray, network, Bluetooth, CPU and memory, battery, volume, and optional app menu/session, clipboard/QR, weather, VPN, Tailscale, and more. Set the weather city in **Quickshell → Weather location**.
 - The system tray can show icons inline, group them into a click-to-open drawer, or be hidden. The existing **System tray** widget toggle can also disable it completely.
-- **Panels** supports multiple independent panels. Create empty panels, clone an existing layout, enable or disable each panel, choose its display and edge, set length and thickness, and select always visible, auto-hide, or intellihide behavior. Add and remove widgets per panel, arrange them across left, center, and right zones with **← / →**, and reorder with **u / d**. **Ctrl+S** saves panel profiles and applies them to the running Mocha bar.
+- **Panels** supports multiple independent panels. Create empty panels, clone an existing layout, enable or disable each panel, choose its display and edge, set length and thickness, and select always visible, auto-hide, or intellihide behavior. Add and remove widgets per panel, arrange them across left, center, and right zones with **← / →**, and reorder across zone boundaries with **u / d**. Put Workspaces in the center zone to keep the dynamically sized workspace dots centered on the bar. **Ctrl+S** saves panel profiles and applies them to the running Mocha bar.
 
 ### Optional Quickshell widgets
 
@@ -64,8 +64,7 @@ Enable a widget under **Quickshell Widgets**, add it to one or more panels under
 | Idle inhibitor | Keeps the Wayland session awake for 15, 30, 60, or 120 minutes. The bar shows time remaining, and you can turn it off early. |
 | System updates | Opens your configured terminal to update Arch packages with Pacman and then update installed Flatpaks. Shows a pending Arch package count when `checkupdates` from pacman-contrib is available. |
 | Tailscale | Shows the connection state. Left-click opens `tailscale status \| grep -v offline` and right-click opens `tailscale status` in your configured terminal. |
-| Show desktop | Moves mapped windows to a named special workspace and restores them on the next click. |
-| Applications and session menu | Searches installed desktop applications independently of fuzzel and provides lock, suspend, logout, and confirmed shutdown actions. |
+| Applications and session menu | Searches installed desktop applications independently of fuzzel and provides lock, suspend, logout, and confirmed shutdown actions. Open it from the bar or with `Ctrl+Shift+Space` in Mocha. |
 | Clipboard and QR tools | Records text clipboard history with cliphist, copies selected entries, and can display QR codes for entries. |
 | Weather | Shows a compact Open-Meteo forecast card with current conditions and a two-day glimpse. Configure its city in **Quickshell → Weather location**. |
 

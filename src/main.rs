@@ -353,7 +353,6 @@ const WIDGET_OPTIONS: &[SettingOption] = &[
     SettingOption::toggle("idle_inhibitor", "Idle inhibitor", false),
     SettingOption::toggle("system_updates", "System updates", false),
     SettingOption::toggle("tailscale", "Tailscale", false),
-    SettingOption::toggle("show_desktop", "Show desktop", false),
     SettingOption::toggle("app_menu", "Applications and session menu", false),
     SettingOption::toggle("clipboard", "Clipboard and QR tools", false),
     SettingOption::toggle("weather", "Weather", false),
@@ -1063,7 +1062,6 @@ impl App {
                     "system_updates" => "Opens a terminal to update Arch packages and installed Flatpaks",
                     "tailscale" => "Left/right-click for device status · use the send icon for file transfers",
                     "tray" => "Show or hide the system tray widget · Ctrl+S applies",
-                    "show_desktop" => "Toggle the current windows out of view and restore them",
                     "app_menu" => "Search installed apps and open session actions",
                     "clipboard" => "Browse clipboard history and optionally create QR codes",
                     "weather" => "Open-Meteo forecast · set a city under Quickshell → Weather location",
@@ -1429,7 +1427,7 @@ impl App {
                         rows.push(row(
                             &format!("    {} · {}", widget.label, position + 1),
                             format!("{}{}", ["Left", "Center", "Right"][zone], if shown { "" } else { " · hidden" }),
-                            "←/→ moves between zones · u/d reorders within this panel",
+                            "←/→ moves between zones · u/d reorders across the panel",
                             Field::PanelWidgetIn(index, widget.key),
                         ));
                     }
@@ -1461,11 +1459,18 @@ impl App {
                 let key = panel.widgets[zone].remove(position);
                 panel.widgets[target].push(key);
             }
-        } else {
-            let keys = &mut panel.widgets[zone];
-            let target = (position as isize + isize::from(direction))
-                .clamp(0, keys.len() as isize - 1) as usize;
-            keys.swap(position, target);
+        } else if direction < 0 {
+            if position > 0 {
+                panel.widgets[zone].swap(position, position - 1);
+            } else if zone > 0 {
+                let key = panel.widgets[zone].remove(position);
+                panel.widgets[zone - 1].push(key);
+            }
+        } else if position + 1 < panel.widgets[zone].len() {
+            panel.widgets[zone].swap(position, position + 1);
+        } else if zone < 2 {
+            let key = panel.widgets[zone].remove(position);
+            panel.widgets[zone + 1].insert(0, key);
         }
         if let Some(index) = self
             .rows()
@@ -3472,7 +3477,6 @@ fn default_panel() -> [Vec<String>; 3] {
             "idle_inhibitor",
             "system_updates",
             "tailscale",
-            "show_desktop",
             "app_menu",
             "clipboard",
             "weather",

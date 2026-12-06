@@ -47,11 +47,11 @@ Each section uses its installed backend. Network needs NetworkManager and OpenVP
 
 - **Quickshell** controls 12- or 24-hour time, date and seconds visibility, Do Not Disturb, notification duration and target display, and TV mode. TV mode can switch the display setup and launch Steam Big Picture. It can also be disabled independently of its bar button.
 - **Quickshell Widgets** enables or disables workspaces, active window title, clock, TV mode, media, tray, network, Bluetooth, CPU and memory, battery, volume, and optional app menu/session, show desktop, clipboard/QR, weather, VPN, Tailscale, and more. Set the weather city in **Quickshell → Weather location**.
-- **Panel** moves widgets between the left, center, and right zones with **← / →**. Use **u** and **d** to reorder within a zone. Set each display's bar to Top, Bottom, Left, Right, or Hidden. Side panels stack the same three widget zones in a compact vertical dock. You can also adjust bar scale independently of display scale, set opacity and widget spacing, and round the top and bottom edges independently. **Ctrl+S** applies changes to the running Mocha bar.
+- **Panels** supports multiple independent panels. Create empty panels, clone an existing layout, enable or disable each panel, choose its display and edge, set length and thickness, and select always visible, auto-hide, or intellihide behavior. Add and remove widgets per panel, arrange them across left, center, and right zones with **← / →**, and reorder with **u / d**. **Ctrl+S** saves panel profiles and applies them to the running Mocha bar.
 
 ### Optional Quickshell widgets
 
-Enable a widget under **Quickshell Widgets**, arrange it under **Panel**, and press **Ctrl+S** to apply. Uptime, root disk usage, and screen brightness are also available.
+Enable a widget under **Quickshell Widgets**, add it to one or more panels under **Panels**, and press **Ctrl+S** to apply. Uptime, root disk usage, and screen brightness are also available.
 
 | Widget | What it does |
 | --- | --- |

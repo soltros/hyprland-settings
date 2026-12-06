@@ -31,6 +31,49 @@ use system_settings::{AdminChange, PowerState, SystemState};
 
 type Tui = Terminal<CrosstermBackend<Stdout>>;
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct PanelConfig {
+    id: String,
+    name: String,
+    output: String,
+    position: String,
+    length: u8,
+    thickness: u8,
+    hide_behavior: String,
+    enabled: bool,
+    widgets: [Vec<String>; 3],
+}
+
+impl PanelConfig {
+    fn empty(id: String, name: String) -> Self {
+        Self {
+            id,
+            name,
+            output: "*".into(),
+            position: "Top".into(),
+            length: 100,
+            thickness: 38,
+            hide_behavior: "Always visible".into(),
+            enabled: true,
+            widgets: [Vec::new(), Vec::new(), Vec::new()],
+        }
+    }
+
+    fn default_main() -> Self {
+        Self {
+            widgets: default_panel(),
+            ..Self::empty("main".into(), "Main panel".into())
+        }
+    }
+}
+
+impl Default for PanelConfig {
+    fn default() -> Self {
+        Self::empty(String::new(), "Panel".into())
+    }
+}
+
 const CATEGORIES: &[(&str, &str)] = &[
     ("Appearance", "Wallpaper, colors, themes, fonts, and icons"),
     ("Windows", "Tiling, focus, borders, and effects"),
@@ -63,8 +106,8 @@ const CATEGORIES: &[(&str, &str)] = &[
         "Choose which widgets appear on the bar",
     ),
     (
-        "Panel",
-        "Arrange widgets and set bar placement and appearance",
+        "Panels",
+        "Create and arrange one or more Quickshell panels",
     ),
     ("Updates", "Check and install Mocha configuration updates"),
 ];
@@ -121,6 +164,8 @@ struct Settings {
     bar_scales: BTreeMap<String, u8>,
     shell: BTreeMap<String, u8>,
     bars: BTreeMap<String, String>,
+    panels: Vec<PanelConfig>,
+    // Read once when migrating settings.json files created before panel profiles.
     panel: [Vec<String>; 3],
     notification_output: String,
     weather_location: String,
@@ -162,6 +207,7 @@ impl Default for Settings {
             bar_scales: BTreeMap::new(),
             shell: BTreeMap::new(),
             bars: BTreeMap::new(),
+            panels: vec![PanelConfig::default_main()],
             panel: default_panel(),
             notification_output: String::new(),
             weather_location: String::new(),
@@ -361,7 +407,6 @@ enum Field {
     TvMode,
     ShellOption(SettingOption),
     TouchpadOption(SettingOption),
-    BarPlacement(usize),
     NotificationOutput,
     WeatherLocation,
     SplashQuotes,
@@ -378,7 +423,18 @@ enum Field {
     Hostname,
     Timezone,
     Ntp,
-    PanelWidget(&'static str),
+    PanelWidgetIn(usize, &'static str),
+    PanelWidgetToggle(usize, &'static str),
+    AddPanel,
+    ClonePanel(usize),
+    DeletePanel(usize),
+    PanelName(usize),
+    PanelOutput(usize),
+    PanelPosition(usize),
+    PanelLength(usize),
+    PanelThickness(usize),
+    PanelBehavior(usize),
+    PanelEnabled(usize),
     ResetPanel,
     CheckMochaUpdate,
     InstallMochaUpdate,
@@ -1216,22 +1272,21 @@ impl App {
         let s = &self.settings;
         let mut rows = vec![row(
             "Reset layout",
-            "Left / center / right defaults".into(),
-            "Enter restores widget positions and order · Ctrl+S applies",
+            "Restore one default Mocha panel".into(),
+            "Enter restores the default panel and widget layout · Ctrl+S applies",
             Field::ResetPanel,
+        ), row(
+            "Create empty panel",
+            format!("{} configured", s.panels.len()),
+            "Enter adds a blank panel. Choose its output, edge, size, behavior, and widgets below.",
+            Field::AddPanel,
         )];
         for (index, monitor) in self.monitors.iter().enumerate() {
             let name = &monitor.profile.name;
             rows.push(row(
-                &format!("{name} bar position"),
-                s.bars.get(name).cloned().unwrap_or_else(|| "Top".into()),
-                "Choose Top, Bottom, Left, Right, or Hidden",
-                Field::BarPlacement(index),
-            ));
-            rows.push(row(
-                &format!("{name} bar scale"),
+                &format!("{name} panel scale"),
                 format!("{}%", s.bar_scales.get(name).copied().unwrap_or(100)),
-                "←/→ adjusts scale by 5%",
+                "Scales panel contents on this display · ←/→ adjusts by 5%",
                 Field::BarScale(index),
             ));
         }
@@ -1256,31 +1311,93 @@ impl App {
             };
             rows.push(option.row(&s.shell, Field::ShellOption(option)));
         }
-        for (zone, keys) in s.panel.iter().enumerate() {
-            for (position, key) in keys.iter().enumerate() {
-                if let Some(widget) = WIDGET_OPTIONS.iter().find(|widget| widget.key == key) {
-                    let shown = s.shell.get(key).copied().unwrap_or(widget.default) != 0;
-                    rows.push(row(
-                        widget.label,
-                        format!(
-                            "{} {}{}",
-                            ["Left", "Center", "Right"][zone],
-                            position + 1,
-                            if shown { "" } else { " · hidden" }
-                        ),
-                        "←/→ moves between zones · u/d reorders within zone · Ctrl+S applies",
-                        Field::PanelWidget(widget.key),
-                    ));
+        for (index, panel) in s.panels.iter().enumerate() {
+            rows.push(row(
+                &format!("Panel {} · {}", index + 1, panel.name),
+                if panel.enabled { "Enabled".into() } else { "Disabled".into() },
+                "Panel definition · Enter edits the name · clone or remove it below",
+                Field::PanelEnabled(index),
+            ));
+            rows.push(row(
+                "  Name",
+                panel.name.clone(),
+                "Enter edits this panel's name",
+                Field::PanelName(index),
+            ));
+            rows.push(row(
+                "  Display",
+                if panel.output == "*" { "All displays".into() } else { panel.output.clone() },
+                "←/→ selects all displays or a connected display",
+                Field::PanelOutput(index),
+            ));
+            rows.push(row(
+                "  Screen edge",
+                panel.position.clone(),
+                "←/→ selects Top, Bottom, Left, or Right",
+                Field::PanelPosition(index),
+            ));
+            rows.push(row(
+                "  Length",
+                format!("{}%", panel.length),
+                "←/→ adjusts the panel's length in 5% steps",
+                Field::PanelLength(index),
+            ));
+            rows.push(row(
+                "  Thickness",
+                format!("{} px", panel.thickness),
+                "←/→ adjusts cross-axis thickness in 2 px steps",
+                Field::PanelThickness(index),
+            ));
+            rows.push(row(
+                "  Hide behavior",
+                panel.hide_behavior.clone(),
+                "Always visible, hide until pointer approach, or hide under overlapping windows",
+                Field::PanelBehavior(index),
+            ));
+            rows.push(row(
+                "  Clone panel",
+                "Copy layout and behavior".into(),
+                "Enter duplicates this panel, including its widgets and placement",
+                Field::ClonePanel(index),
+            ));
+            rows.push(row(
+                "  Remove panel",
+                "Stage removal".into(),
+                "Enter removes this panel from the saved layout",
+                Field::DeletePanel(index),
+            ));
+            for &option in WIDGET_OPTIONS {
+                let included = panel.widgets.iter().any(|zone| zone.iter().any(|key| key == option.key));
+                rows.push(row(
+                    &format!("  Widget · {}", option.label),
+                    if included { "On this panel".into() } else { "Add to panel".into() },
+                    "←/→ adds or removes this widget from this panel",
+                    Field::PanelWidgetToggle(index, option.key),
+                ));
+            }
+            for (zone, keys) in panel.widgets.iter().enumerate() {
+                for (position, key) in keys.iter().enumerate() {
+                    if let Some(widget) = WIDGET_OPTIONS.iter().find(|widget| widget.key == key) {
+                        let shown = s.shell.get(key).copied().unwrap_or(widget.default) != 0;
+                        rows.push(row(
+                            &format!("    {} · {}", widget.label, position + 1),
+                            format!("{}{}", ["Left", "Center", "Right"][zone], if shown { "" } else { " · hidden" }),
+                            "←/→ moves between zones · u/d reorders within this panel",
+                            Field::PanelWidgetIn(index, widget.key),
+                        ));
+                    }
                 }
             }
         }
         rows
     }
 
-    fn move_panel_widget(&mut self, key: &str, direction: i8, between_zones: bool) {
+    fn move_panel_widget(&mut self, panel_index: usize, key: &str, direction: i8, between_zones: bool) {
+        let Some(panel) = self.settings.panels.get_mut(panel_index) else {
+            return;
+        };
         let Some((zone, position)) =
-            self.settings
-                .panel
+            panel.widgets
                 .iter()
                 .enumerate()
                 .find_map(|(zone, keys)| {
@@ -1294,11 +1411,11 @@ impl App {
         if between_zones {
             let target = (zone as i8 + direction).clamp(0, 2) as usize;
             if target != zone {
-                let key = self.settings.panel[zone].remove(position);
-                self.settings.panel[target].push(key);
+                let key = panel.widgets[zone].remove(position);
+                panel.widgets[target].push(key);
             }
         } else {
-            let keys = &mut self.settings.panel[zone];
+            let keys = &mut panel.widgets[zone];
             let target = (position as isize + isize::from(direction))
                 .clamp(0, keys.len() as isize - 1) as usize;
             keys.swap(position, target);
@@ -1306,11 +1423,48 @@ impl App {
         if let Some(index) = self
             .rows()
             .iter()
-            .position(|row| matches!(row.field, Field::PanelWidget(id) if id == key))
+            .position(|row| matches!(row.field, Field::PanelWidgetIn(panel, id) if panel == panel_index && id == key))
         {
             self.selected = index;
         }
         self.status = "Panel layout edited · Ctrl+S applies".into();
+    }
+
+    fn toggle_panel_widget(&mut self, panel_index: usize, key: &'static str) {
+        let Some(panel) = self.settings.panels.get_mut(panel_index) else {
+            return;
+        };
+        if let Some(zone) = panel.widgets.iter_mut().find(|zone| zone.iter().any(|item| item == key)) {
+            zone.retain(|item| item != key);
+            self.status = format!("Removed {key} from {} · Ctrl+S applies", panel.name);
+        } else {
+            panel.widgets[2].push(key.into());
+            self.status = format!("Added {key} to {} · Ctrl+S applies", panel.name);
+        }
+    }
+
+    fn add_panel(&mut self) {
+        let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string();
+        let name = format!("Panel {}", self.settings.panels.len() + 1);
+        self.settings.panels.push(PanelConfig::empty(id, name));
+        self.selected = self.rows().iter().position(|row| matches!(row.field, Field::PanelName(i) if i + 1 == self.settings.panels.len())).unwrap_or(self.selected);
+        self.status = "Added an empty panel · Ctrl+S saves and applies".into();
+    }
+
+    fn clone_panel(&mut self, index: usize) {
+        let Some(mut panel) = self.settings.panels.get(index).cloned() else { return; };
+        panel.id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string();
+        panel.name = format!("{} copy", panel.name);
+        self.settings.panels.insert(index + 1, panel);
+        self.status = "Cloned panel layout · Ctrl+S saves and applies".into();
+    }
+
+    fn delete_panel(&mut self, index: usize) {
+        if index < self.settings.panels.len() {
+            let name = self.settings.panels.remove(index).name;
+            self.selected = self.selected.min(self.rows().len().saturating_sub(1));
+            self.status = format!("Removed {name} · Ctrl+S saves and applies");
+        }
     }
 
     fn change_selected(&mut self, delta: i8) {
@@ -1318,8 +1472,53 @@ impl App {
             return;
         };
         match row.field {
-            Field::PanelWidget(key) => {
-                self.move_panel_widget(key, delta, true);
+            Field::PanelWidgetIn(panel, key) => {
+                self.move_panel_widget(panel, key, delta, true);
+                return;
+            }
+            Field::PanelWidgetToggle(panel, key) => {
+                self.toggle_panel_widget(panel, key);
+                return;
+            }
+            Field::PanelLength(index) => {
+                if let Some(panel) = self.settings.panels.get_mut(index) {
+                    panel.length = (i16::from(panel.length) + i16::from(delta) * 5).clamp(20, 100) as u8;
+                    self.status = format!("{} length set to {}% · Ctrl+S applies", panel.name, panel.length);
+                }
+                return;
+            }
+            Field::PanelThickness(index) => {
+                if let Some(panel) = self.settings.panels.get_mut(index) {
+                    panel.thickness = (i16::from(panel.thickness) + i16::from(delta) * 2).clamp(20, 100) as u8;
+                    self.status = format!("{} thickness set to {} px · Ctrl+S applies", panel.name, panel.thickness);
+                }
+                return;
+            }
+            Field::PanelPosition(index) => {
+                if let Some(panel) = self.settings.panels.get_mut(index) {
+                    cycle(&mut panel.position, &["Top", "Bottom", "Left", "Right"], delta);
+                }
+                return;
+            }
+            Field::PanelBehavior(index) => {
+                if let Some(panel) = self.settings.panels.get_mut(index) {
+                    cycle(&mut panel.hide_behavior, &["Always visible", "Auto-hide", "Intellihide"], delta);
+                }
+                return;
+            }
+            Field::PanelOutput(index) => {
+                if let Some(panel) = self.settings.panels.get_mut(index) {
+                    let mut outputs = vec!["*"];
+                    outputs.extend(self.monitors.iter().map(|monitor| monitor.profile.name.as_str()));
+                    cycle(&mut panel.output, &outputs, delta);
+                }
+                return;
+            }
+            Field::PanelEnabled(index) => {
+                if let Some(panel) = self.settings.panels.get_mut(index) {
+                    panel.enabled = !panel.enabled;
+                    self.status = format!("{} {} · Ctrl+S applies", panel.name, if panel.enabled { "enabled" } else { "disabled" });
+                }
                 return;
             }
             Field::MonitorPosition(index) => {
@@ -1341,13 +1540,6 @@ impl App {
             Field::TouchpadOption(option) => option.change(&mut s.touchpad, delta),
             Field::ShellOption(option) => option.change(&mut s.shell, delta),
             Field::SplashQuotes => s.splash_quotes = !s.splash_quotes,
-            Field::BarPlacement(index) => cycle(
-                s.bars
-                    .entry(self.monitors[index].profile.name.clone())
-                    .or_insert_with(|| "Top".into()),
-                &["Top", "Bottom", "Left", "Right", "Hidden"],
-                delta,
-            ),
             Field::NotificationOutput => {
                 let mut outputs = vec![""];
                 outputs.extend(
@@ -1644,8 +1836,17 @@ impl App {
                 }
             }
             Field::ResetPanel => {
-                self.settings.panel = default_panel();
-                self.status = "Default panel layout staged · Ctrl+S applies".into();
+                self.settings.panels = vec![PanelConfig::default_main()];
+                self.settings.panel = [Vec::new(), Vec::new(), Vec::new()];
+                self.status = "Restored the default panel layout · Ctrl+S applies".into();
+            }
+            Field::AddPanel => self.add_panel(),
+            Field::ClonePanel(index) => self.clone_panel(index),
+            Field::DeletePanel(index) => self.delete_panel(index),
+            Field::PanelEnabled(index) => {
+                if let Some(panel) = self.settings.panels.get_mut(index) {
+                    panel.enabled = !panel.enabled;
+                }
             }
             Field::ExportProfile | Field::ImportProfile => self.editing = Some(String::new()),
             Field::PowerProfile => {
@@ -1707,6 +1908,9 @@ impl App {
             Field::FontName => self.editing = Some(self.settings.font_name.clone()),
             Field::Terminal => self.editing = Some(self.settings.terminal.clone()),
             Field::WeatherLocation => self.editing = Some(self.settings.weather_location.clone()),
+            Field::PanelName(index) => {
+                self.editing = self.settings.panels.get(index).map(|panel| panel.name.clone())
+            }
             Field::FileManager => self.editing = Some(self.settings.file_manager.clone()),
             Field::Launcher => self.editing = Some(self.settings.launcher.clone()),
             Field::KeyboardLayout => self.editing = Some(self.settings.keyboard_layout.clone()),
@@ -1887,6 +2091,11 @@ impl App {
             }
             Field::Terminal => self.settings.terminal = value,
             Field::WeatherLocation => self.settings.weather_location = value,
+            Field::PanelName(index) => {
+                if let Some(panel) = self.settings.panels.get_mut(index) {
+                    panel.name = if value.is_empty() { format!("Panel {}", index + 1) } else { value };
+                }
+            }
             Field::FileManager => self.settings.file_manager = value,
             Field::Launcher => self.settings.launcher = value,
             Field::KeyboardLayout => self.settings.keyboard_layout = value,
@@ -2408,7 +2617,7 @@ fn main() -> io::Result<()> {
                     "profiles" => 18,
                     "system" => 19,
                     "quickshell-widgets" | "widgets" => 20,
-                    "panel" => 21,
+                    "panel" | "panels" => 21,
                     "updates" => 22,
                     _ => {
                         eprintln!("Unknown section: {section}\nTry --help");
@@ -2628,11 +2837,11 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                     ..
                 } if app.category == 21 => {
                     if let Some(Row {
-                        field: Field::PanelWidget(widget),
+                        field: Field::PanelWidgetIn(panel, widget),
                         ..
                     }) = app.rows().get(app.selected)
                     {
-                        app.move_panel_widget(widget, if key == 'u' { -1 } else { 1 }, false);
+                        app.move_panel_widget(*panel, widget, if key == 'u' { -1 } else { 1 }, false);
                     }
                 }
                 KeyEvent {
@@ -3136,7 +3345,12 @@ fn export_profile(path: &Path, settings: &Settings) -> io::Result<()> {
 }
 
 fn import_profile(path: &Path) -> io::Result<Settings> {
-    let profile: SettingsProfile<Settings> = serde_json::from_slice(&fs::read(path)?)
+    let bytes = fs::read(path)?;
+    let has_panel_profiles = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|value| value.get("settings").and_then(|settings| settings.get("panels")).cloned())
+        .is_some();
+    let profile: SettingsProfile<Settings> = serde_json::from_slice(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     if profile.version != PROFILE_VERSION {
         return Err(io::Error::new(
@@ -3145,6 +3359,9 @@ fn import_profile(path: &Path) -> io::Result<Settings> {
         ));
     }
     let mut settings = profile.settings;
+    if !has_panel_profiles {
+        settings.panels = migrate_legacy_panels(&settings);
+    }
     normalize_panel(&mut settings);
     Ok(settings)
 }
@@ -3183,24 +3400,68 @@ fn default_panel() -> [Vec<String>; 3] {
 }
 
 fn normalize_panel(settings: &mut Settings) {
-    let defaults = default_panel();
-    let mut seen = std::collections::BTreeSet::new();
-    for zone in &mut settings.panel {
-        zone.retain(|key| {
-            defaults.iter().any(|zone| zone.contains(key)) && seen.insert(key.clone())
-        });
+    let valid_widgets = WIDGET_OPTIONS.iter().map(|option| option.key).collect::<std::collections::BTreeSet<_>>();
+    let mut ids = std::collections::BTreeSet::new();
+    for (index, panel) in settings.panels.iter_mut().enumerate() {
+        if panel.id.is_empty() || !ids.insert(panel.id.clone()) {
+            panel.id = format!("panel-{index}-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
+            ids.insert(panel.id.clone());
+        }
+        if panel.name.trim().is_empty() {
+            panel.name = format!("Panel {}", index + 1);
+        }
+        panel.length = panel.length.clamp(20, 100);
+        panel.thickness = panel.thickness.clamp(20, 100);
+        if !["Top", "Bottom", "Left", "Right"].contains(&panel.position.as_str()) {
+            panel.position = "Top".into();
+        }
+        if !["Always visible", "Auto-hide", "Intellihide"].contains(&panel.hide_behavior.as_str()) {
+            panel.hide_behavior = "Always visible".into();
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for zone in &mut panel.widgets {
+            zone.retain(|key| valid_widgets.contains(key.as_str()) && seen.insert(key.clone()));
+        }
     }
-    for (zone, defaults) in settings.panel.iter_mut().zip(defaults) {
-        zone.extend(defaults.into_iter().filter(|key| !seen.contains(key)));
-    }
+    settings.panel = [Vec::new(), Vec::new(), Vec::new()];
+}
+
+fn migrate_legacy_panels(settings: &Settings) -> Vec<PanelConfig> {
+    let targets = if settings.bars.is_empty() {
+        vec![("*".to_string(), "Top".to_string())]
+    } else {
+        settings.bars.iter().map(|(output, position)| (output.clone(), position.clone())).collect()
+    };
+    targets.into_iter().enumerate().map(|(index, (output, position))| {
+        let hidden = position == "Hidden";
+        let thickness = if position == "Left" || position == "Right" { 88 } else { 38 };
+        PanelConfig {
+            id: format!("migrated-{index}"),
+            name: if output == "*" { "Main panel".into() } else { format!("{} panel", output) },
+            output,
+            position: if hidden { "Top".into() } else { position },
+            length: 100,
+            thickness,
+            hide_behavior: "Always visible".into(),
+            enabled: !hidden,
+            widgets: settings.panel.clone(),
+        }
+    }).collect()
 }
 
 fn load_settings() -> Settings {
     let path = settings_path();
-    let mut settings = fs::read(path)
-        .ok()
-        .and_then(|data| serde_json::from_slice(&data).ok())
-        .unwrap_or_default();
+    let mut settings = fs::read(path).ok().and_then(|data| {
+        let has_panel_profiles = serde_json::from_slice::<serde_json::Value>(&data)
+            .ok()
+            .and_then(|value| value.get("panels").cloned())
+            .is_some();
+        let mut settings: Settings = serde_json::from_slice(&data).ok()?;
+        if !has_panel_profiles {
+            settings.panels = migrate_legacy_panels(&settings);
+        }
+        Some(settings)
+    }).unwrap_or_default();
     normalize_panel(&mut settings);
     settings
 }

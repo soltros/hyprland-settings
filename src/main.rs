@@ -297,16 +297,17 @@ const SHELL_OPTIONS: &[SettingOption] = &[
         unit: " s",
     },
     SettingOption::toggle("tv_enabled", "Enable TV mode", true),
-    SettingOption {
-        key: "tray_mode",
-        label: "System tray display",
-        default: 0,
-        min: 0,
-        max: 2,
-        step: 1,
-        unit: "",
-    },
 ];
+
+const TRAY_MODE_OPTION: SettingOption = SettingOption {
+    key: "tray_mode",
+    label: "System tray display",
+    default: 0,
+    min: 0,
+    max: 2,
+    step: 1,
+    unit: "",
+};
 
 const PANEL_OPTIONS: &[SettingOption] = &[
     SettingOption {
@@ -1046,9 +1047,10 @@ impl App {
                 row("Time zone", self.system_state.timezone.clone().unwrap_or_else(|| "Unavailable".into()), "Enter an IANA time zone such as America/Detroit", Field::Timezone),
                 row("Automatic time sync", self.system_state.ntp.map(on_off).unwrap_or_else(|| "Unavailable".into()), "Enter enables or disables network time synchronization", Field::Ntp),
             ],
-            20 => WIDGET_OPTIONS.iter().map(|&option| {
-                let mut item = option.row(&s.shell, Field::ShellOption(option));
-                item.help = match option.key {
+            20 => {
+                let mut rows = WIDGET_OPTIONS.iter().map(|&option| {
+                    let mut item = option.row(&s.shell, Field::ShellOption(option));
+                    item.help = match option.key {
                     "uptime" => "Shows time since boot · Enter toggles · Ctrl+S applies",
                     "disk" => "Shows root filesystem usage · Enter toggles · Ctrl+S applies",
                     "brightness" => "Shows screen brightness and supports scrolling · Enter toggles",
@@ -1060,15 +1062,21 @@ impl App {
                     "idle_inhibitor" => "Temporarily prevents automatic idle actions · click chooses a duration",
                     "system_updates" => "Opens a terminal to update Arch packages and installed Flatpaks",
                     "tailscale" => "Left/right-click for device status · use the send icon for file transfers",
-                    "tray" => "Inline, group into a drawer, or hide tray icons · Ctrl+S applies",
+                    "tray" => "Show or hide the system tray widget · Ctrl+S applies",
                     "show_desktop" => "Toggle the current windows out of view and restore them",
                     "app_menu" => "Search installed apps and open session actions",
                     "clipboard" => "Browse clipboard history and optionally create QR codes",
                     "weather" => "Open-Meteo forecast · set a city under Quickshell → Weather location",
                     _ => "Enter or ←/→ toggles · Ctrl+S applies",
-                };
-                item
-            }).collect(),
+                    };
+                    item
+                }).collect::<Vec<_>>();
+                let insert_at = rows.iter().position(|item| item.label == "System tray")
+                    .map_or(rows.len(), |index| index + 1);
+                rows.insert(insert_at, TRAY_MODE_OPTION.row(&s.shell, Field::ShellOption(TRAY_MODE_OPTION)));
+                rows[insert_at].help = "Choose Inline, Drawer, or Hidden · Ctrl+S applies";
+                rows
+            }
             21 => self.panel_rows(),
             22 => vec![
                 row("Installed revision", self.installed_mocha.as_deref().map(mocha_updates::short_revision).unwrap_or("Not tracked yet").into(), "Revision last installed by this updater", Field::Info),

@@ -292,7 +292,18 @@ fn install_from(
     }
 
     let installed = read_installed(state)?;
-    let upstream = fetch_assets(&repo)?;
+    let mut upstream = fetch_assets(&repo)?;
+    let preferences = super::load_settings();
+    if let Some(lua) = upstream.get_mut("soltros.lua") {
+        apply_preferred_apps(
+            lua,
+            [
+                ("RETURN", preferences.terminal.as_str()),
+                ("SPACE", preferences.launcher.as_str()),
+                ("E", preferences.file_manager.as_str()),
+            ],
+        );
+    }
     let backup = state.join("backups").join(format!("{stamp}.tar.gz"));
     let mut changes = Vec::new();
     let mut managed = installed.upstream.keys().cloned().collect::<Vec<_>>();
@@ -441,6 +452,41 @@ fn install_from(
         message.push_str(" · reload Hyprland to apply");
     }
     Ok(message)
+}
+
+fn apply_preferred_apps(lua: &mut String, preferences: [(&str, &str); 3]) {
+    let mut lines = Vec::new();
+    let mut found = [false; 3];
+    for line in lua.lines() {
+        let trimmed = line.trim_start();
+        let mut replacement = None;
+        for (index, (key, command)) in preferences.iter().enumerate() {
+            let prefix = format!("hl.bind(mod .. \" + {key}\"");
+            if trimmed.starts_with(&prefix) {
+                let indent = &line[..line.len() - trimmed.len()];
+                replacement = Some(format!(
+                    "{indent}hl.bind(mod .. \" + {key}\", hl.dsp.exec_cmd(\"{}\"))",
+                    super::lua_escape(command)
+                ));
+                found[index] = true;
+                break;
+            }
+        }
+        lines.push(replacement.unwrap_or_else(|| line.to_owned()));
+    }
+
+    *lua = lines.join("\n");
+    if !lua.ends_with('\n') {
+        lua.push('\n');
+    }
+    for (index, (key, command)) in preferences.iter().enumerate() {
+        if !found[index] {
+            lua.push_str(&format!(
+                "hl.bind(\"SUPER + {key}\", hl.dsp.exec_cmd(\"{}\"))\n",
+                super::lua_escape(command)
+            ));
+        }
+    }
 }
 
 fn read_config(path: &Path) -> io::Result<Option<String>> {

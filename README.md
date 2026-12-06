@@ -1,6 +1,6 @@
 # Hyprland Settings
 
-Hyprland Settings is a keyboard-driven settings center for Hyprland, built with [Ratatui](https://ratatui.rs/) and inspired by Cinnamon Settings. It is designed to work with your own Hyprland Lua configuration, whichever theme or bar you use. It writes the settings it manages to a separate Lua module that your Hyprland config loads.
+Hyprland Settings is a keyboard- and mouse-driven settings center for Hyprland, built with [Ratatui](https://ratatui.rs/) and inspired by Cinnamon Settings. It is designed to work with your own Hyprland Lua configuration, whichever theme or bar you use. It writes the settings it manages to a separate Lua module that your Hyprland config loads.
 
 The app is especially designed for [Mocha Hyperland](https://github.com/soltros/mocha_hyperland). Mocha adds a Quickshell panel that reads the app's preferences live, and the **Updates** section makes it easy to pull current Mocha desktop configs from GitHub. The panel, widgets, TV mode, and Mocha updater require the matching Mocha configuration. General Hyprland and system controls are available independently of that integration.
 
@@ -11,7 +11,7 @@ hyprland-settings
 hyprland-settings --section panel
 ```
 
-Use **Tab** and **Shift+Tab** to switch sections and **↑ / ↓** to select a setting. **← / →** changes values and **Enter** edits a field or runs its action. Press **Ctrl+S** to save and apply desktop preferences, **?** for help, and **q** to quit. Actions such as connecting to Wi-Fi, adjusting volume, or confirming an administrator change take effect when you run them.
+Click a category to switch sections and click a setting to activate it. You can also use **Tab** and **Shift+Tab** to switch sections, **↑ / ↓** to select a setting, **← / →** to change values, and **Enter** to edit a field or run its action. Press **Ctrl+S** to save and apply desktop preferences, **?** for help, and **q** to quit. Actions such as connecting to Wi-Fi, adjusting volume, or confirming an administrator change take effect when you run them.
 
 ## Desktop and input
 
@@ -64,7 +64,7 @@ Enable a widget under **Quickshell Widgets**, add it to one or more panels under
 | Idle inhibitor | Keeps the Wayland session awake for 15, 30, 60, or 120 minutes. The bar shows time remaining, and you can turn it off early. |
 | System updates | Opens your configured terminal to update Arch packages with Pacman and then update installed Flatpaks. Shows a pending Arch package count when `checkupdates` from pacman-contrib is available. |
 | Tailscale | Shows the connection state. Left-click opens `tailscale status \| grep -v offline` and right-click opens `tailscale status` in your configured terminal. |
-| Applications and session menu | Searches installed desktop applications independently of fuzzel and provides lock, suspend, logout, and confirmed shutdown actions. Open it from the bar or with `Ctrl+Shift+Space` in Mocha. |
+| Applications and session menu | Searches installed desktop applications independently of fuzzel and provides lock, suspend, logout, and confirmed shutdown actions. Open it from the bar or with `Ctrl+Super+Space` in Mocha. |
 | Clipboard and QR tools | Records text clipboard history with cliphist, copies selected entries, and can display QR codes for entries. |
 | Weather | Shows a compact Open-Meteo forecast card with current conditions and a two-day glimpse. Configure its city in **Quickshell → Weather location**. |
 

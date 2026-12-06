@@ -14,7 +14,10 @@ use std::{
 };
 
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
+        MouseButton, MouseEvent, MouseEventKind,
+    },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -584,6 +587,7 @@ struct App {
     settings: Settings,
     category: usize,
     selected: usize,
+    list_offset: usize,
     status: String,
     editing: Option<String>,
     picker: Option<Vec<PathBuf>>,
@@ -620,6 +624,7 @@ impl App {
             settings,
             category: 0,
             selected: 0,
+            list_offset: 0,
             status: "↑/↓ navigate · ←/→ change · Enter edit · Ctrl+S save · ? help · q quit".into(),
             editing: None,
             picker: None,
@@ -2709,13 +2714,13 @@ fn main() -> io::Result<()> {
 fn init_terminal() -> io::Result<Tui> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     Terminal::new(CrosstermBackend::new(stdout))
 }
 
 fn restore_terminal(terminal: &mut Tui) -> io::Result<()> {
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    execute!(terminal.backend_mut(), DisableMouseCapture, LeaveAlternateScreen)?;
     terminal.show_cursor()
 }
 
@@ -2724,7 +2729,7 @@ fn apply_admin_change(terminal: &mut Tui, app: &mut App, change: AdminChange) ->
     eprintln!("{} · Waiting for Polkit authorization.", change.summary());
     let result = change.command().status();
     enable_raw_mode()?;
-    execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+    execute!(terminal.backend_mut(), EnterAlternateScreen, EnableMouseCapture)?;
     terminal.clear()?;
     app.refresh_section();
     app.status = match result {
@@ -2748,7 +2753,15 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
         if !event::poll(Duration::from_millis(100))? {
             continue;
         }
-        if let Event::Key(key) = event::read()? {
+        let event = event::read()?;
+        if let Event::Mouse(mouse) = &event {
+            if !app.installing_mocha {
+                let size = terminal.size()?;
+                handle_mouse(mouse, app, size.width, size.height);
+            }
+            continue;
+        }
+        if let Event::Key(key) = event {
             if app.installing_mocha {
                 continue;
             }
@@ -2855,6 +2868,7 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                 } => {
                     app.category = (app.category + 1) % CATEGORIES.len();
                     app.selected = 0;
+                    app.list_offset = 0;
                     if app.category == 10 {
                         app.network = read_network();
                     }
@@ -2869,6 +2883,7 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                 } => {
                     app.category = (app.category + CATEGORIES.len() - 1) % CATEGORIES.len();
                     app.selected = 0;
+                    app.list_offset = 0;
                     if app.category == 10 {
                         app.network = read_network();
                     }
@@ -2995,7 +3010,75 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
     Ok(())
 }
 
-fn draw(frame: &mut Frame, app: &App) {
+fn handle_mouse(mouse: &MouseEvent, app: &mut App, width: u16, height: u16) {
+    if mouse.kind != MouseEventKind::Down(MouseButton::Left)
+        || app.confirm_mocha_update
+        || app.confirm_mocha_revert
+        || app.display_preview.is_some()
+        || app.admin_change.is_some()
+        || app.pairing.is_some()
+        || app.in_picker
+        || app.editing.is_some()
+        || app.help
+    {
+        return;
+    }
+
+    let area = Rect::new(0, 0, width, height);
+    let outer = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(0),
+            Constraint::Length(2),
+        ])
+        .split(area);
+    let body = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(25), Constraint::Min(0)])
+        .split(outer[1]);
+
+    let category_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(body[0])[1];
+    if mouse.column >= category_rows.x
+        && mouse.column < category_rows.right()
+        && mouse.row >= category_rows.y
+        && mouse.row < category_rows.bottom()
+    {
+        let category = (mouse.row - category_rows.y) as usize;
+        if category < CATEGORIES.len() {
+            app.category = category;
+            app.selected = 0;
+            app.list_offset = 0;
+            app.refresh_section();
+        }
+        return;
+    }
+
+    if mouse.column < body[1].x || mouse.row < body[1].y {
+        return;
+    }
+    let content = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(4), Constraint::Min(0)])
+        .split(body[1]);
+    let list_area = content[1];
+    if mouse.column >= list_area.x
+        && mouse.column < list_area.right()
+        && mouse.row >= list_area.y
+        && mouse.row < list_area.bottom()
+    {
+        let row = app.list_offset + ((mouse.row - list_area.y) / 2) as usize;
+        if row < app.rows().len() {
+            app.selected = row;
+            app.begin_edit();
+        }
+    }
+}
+
+fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(
         Block::default().style(Style::default().bg(MOCHA.base)),
         frame.area(),
@@ -3043,22 +3126,30 @@ fn draw(frame: &mut Frame, app: &App) {
         .collect();
     let mut state = ListState::default();
     state.select(Some(app.category));
+    let category_sidebar = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(body[0]);
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::RIGHT)
+            .border_style(Style::default().fg(MOCHA.surface))
+            .style(Style::default().bg(MOCHA.mantle)),
+        body[0],
+    );
+    frame.render_widget(
+        Paragraph::new("CATEGORIES").style(Style::default().fg(MOCHA.subtext)),
+        category_sidebar[0],
+    );
     frame.render_stateful_widget(
         List::new(items)
-            .block(
-                Block::default()
-                    .title(" CATEGORIES ")
-                    .borders(Borders::RIGHT)
-                    .border_style(Style::default().fg(MOCHA.surface))
-                    .style(Style::default().bg(MOCHA.mantle)),
-            )
             .highlight_style(
                 Style::default()
                     .fg(MOCHA.mauve)
                     .add_modifier(Modifier::BOLD),
             )
-            .style(Style::default().fg(MOCHA.text)),
-        body[0],
+            .style(Style::default().fg(MOCHA.text).bg(MOCHA.mantle)),
+        category_sidebar[1],
         &mut state,
     );
 
@@ -3069,7 +3160,7 @@ fn draw(frame: &mut Frame, app: &App) {
             Style::default().fg(MOCHA.subtext),
         )),
         Line::from(Span::styled(
-            " ↑/↓ navigate   ←/→ adjust   Enter edit   Ctrl+S save/apply   ? help   q quit",
+            " mouse click select   ↑/↓ navigate   ←/→ adjust   Enter edit   Ctrl+S save/apply   ? help   q quit",
             Style::default().fg(MOCHA.mauve),
         )),
     ]))
@@ -3180,7 +3271,7 @@ fn draw_bluetooth_pairing(frame: &mut Frame, app: &App) {
     );
 }
 
-fn draw_category(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_category(frame: &mut Frame, area: Rect, app: &mut App) {
     let (title, description) = CATEGORIES[app.category];
     let rows = app.rows();
     let layout = Layout::default()
@@ -3233,14 +3324,16 @@ fn draw_category(frame: &mut Frame, area: Rect, app: &App) {
         .highlight_symbol("▌ ")
         .highlight_style(Style::default().bg(Color::Rgb(38, 38, 58)));
     frame.render_stateful_widget(list, layout[1], &mut state);
+    app.list_offset = state.offset();
 }
 
 fn draw_help(frame: &mut Frame) {
-    let area = centered(frame.area(), 72, 17);
+    let area = centered(frame.area(), 72, 23);
     frame.render_widget(Clear, area);
     let text = [
         "Keyboard guide",
         "",
+        "Mouse             Click a category to switch; click a setting to activate it",
         "↑ / ↓ or j / k   Move through categories and settings",
         "← / → or h / l   Change a value",
         "Enter             Edit, connect, pair, or activate the selected item",

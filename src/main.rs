@@ -176,6 +176,8 @@ struct Settings {
     splash_quotes: bool,
     shortcuts: BTreeMap<String, String>,
     window_rules: BTreeMap<String, String>,
+    workspace_global: bool,
+    window_global: bool,
 }
 
 impl Default for Settings {
@@ -218,6 +220,8 @@ impl Default for Settings {
             splash_quotes: false,
             shortcuts: BTreeMap::new(),
             window_rules: BTreeMap::new(),
+            workspace_global: true,
+            window_global: true,
         }
     }
 }
@@ -452,6 +456,8 @@ enum Field {
     PanelThickness(usize),
     PanelBehavior(usize),
     PanelEnabled(usize),
+    WorkspaceGlobal,
+    WindowGlobal,
     ResetPanel,
     CheckMochaUpdate,
     InstallMochaUpdate,
@@ -1331,6 +1337,18 @@ impl App {
             "Enter adds a blank panel. Choose its output, edge, size, behavior, and widgets below.",
             Field::AddPanel,
         )];
+        rows.push(row(
+            "Show workspaces from all outputs",
+            (if s.workspace_global { "Global" } else { "This output" }).into(),
+            "Global mode lets this panel switch to workspaces on every monitor",
+            Field::WorkspaceGlobal,
+        ));
+        rows.push(row(
+            "Show globally focused window title",
+            (if s.window_global { "Global" } else { "This output" }).into(),
+            "Global mode shows the focused window title even when it is on another monitor",
+            Field::WindowGlobal,
+        ));
         for (index, monitor) in self.monitors.iter().enumerate() {
             let name = &monitor.profile.name;
             rows.push(row(
@@ -1596,6 +1614,8 @@ impl App {
         match row.field {
             Field::TouchpadOption(option) => option.change(&mut s.touchpad, delta),
             Field::ShellOption(option) => option.change(&mut s.shell, delta),
+            Field::WorkspaceGlobal => s.workspace_global = !s.workspace_global,
+            Field::WindowGlobal => s.window_global = !s.window_global,
             Field::SplashQuotes => s.splash_quotes = !s.splash_quotes,
             Field::NotificationOutput => {
                 let mut outputs = vec![""];

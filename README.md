@@ -49,6 +49,7 @@ Each section uses its installed backend. Network needs NetworkManager and OpenVP
 - **Quickshell Widgets** enables or disables workspaces, active window title, clock, TV mode, media, tray, network, Bluetooth, CPU and memory, battery, volume, and optional app menu/session, clipboard/QR, weather, VPN, Tailscale, and more. Set the weather city in **Quickshell → Weather location**.
 - The system tray can show icons inline, group them into a click-to-open drawer, or be hidden. The existing **System tray** widget toggle can also disable it completely.
 - **Panels** supports multiple independent panels. Create empty panels, clone an existing layout, enable or disable each panel, choose its display and edge, set length and thickness, and select always visible, auto-hide, or intellihide behavior. Add and remove widgets per panel, arrange them across left, center, and right zones with **← / →**, and reorder across zone boundaries with **u / d**. Put Workspaces in the center zone to keep the dynamically sized workspace dots centered on the bar. **Ctrl+S** saves panel profiles and applies them to the running Mocha bar.
+- **Global workspace and title scope** lets a single enabled panel show workspaces from every output and the globally focused window title, even while focus is on another monitor. These options can be switched back to output-local behavior.
 
 ### Optional Quickshell widgets
 
